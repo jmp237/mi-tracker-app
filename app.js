@@ -875,12 +875,13 @@ function sumBetween(days, from, to, fn) {
   return s;
 }
 
-function sparkline(values) {
-  if (values.length < 2 || values.every((v) => v === 0)) return `<svg width="64" height="26"></svg>`;
+function sparkline(values, fluid = false) {
+  const size = fluid ? `width="100%" height="26" preserveAspectRatio="none"` : `width="64" height="26"`;
+  if (values.length < 2 || values.every((v) => v === 0)) return `<svg ${size} viewBox="0 0 64 26"><line x1="1" y1="20" x2="63" y2="20" stroke="var(--faint)" stroke-width="1.5" stroke-dasharray="2 3" vector-effect="non-scaling-stroke"/></svg>`;
   const max = Math.max(...values), min = Math.min(...values);
   const pts = values.map((v, i) => `${(i / (values.length - 1)) * 62 + 1},${25 - ((v - min) / (max - min || 1)) * 23}`).join(" ");
   const color = values.at(-1) >= values[0] ? "var(--up)" : "var(--down)";
-  return `<svg width="64" height="26" viewBox="0 0 64 26"><polyline points="${pts}" fill="none" stroke="${color}" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/></svg>`;
+  return `<svg ${size} viewBox="0 0 64 26"><polyline points="${pts}" fill="none" stroke="${color}" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/></svg>`;
 }
 
 async function viewProgreso() {
@@ -893,7 +894,8 @@ async function viewProgreso() {
   await renderExerciseList(stats);
 }
 
-const newWorkoutBtn = () => `<button id="new-wo" class="btn primary full" style="margin-top:18px">＋ ${draft.blocks.length ? `Continuar entreno (${draft.blocks.length} ${draft.blocks.length === 1 ? "ejercicio" : "ejercicios"})` : "Nuevo entreno"}</button>`;
+// botón flotante abajo a la derecha (encima de la barra de pestañas)
+const newWorkoutBtn = () => `<button id="new-wo" class="fab"><span class="fab-plus">＋</span>${draft.blocks.length ? `Continuar (${draft.blocks.length})` : "Nuevo entreno"}</button>`;
 
 async function recentSessionsHtml() {
   const { data, error } = await db.from("workouts")
@@ -954,28 +956,28 @@ async function renderExerciseList(stats) {
     ${hero("p", "Series esta semana", thisWeek, heroDelta)}
     <div class="chart" id="pl-chart"></div>
     ${rangesHtml("pl-ranges", [[30, "1M"], [90, "3M"], [180, "6M"], [365, "1A"]], pgListRange)}
-    ${newWorkoutBtn()}
 
     <h2 class="section-title">Mis ejercicios</h2>
-    <div class="rows" id="pl-list">
+    <div class="tiles" id="pl-list">
       ${withData.map((e) => {
         const u = unitsOf(e);
         const days = stats[e.id];
-        const wk = sumBetween(days, monday, today, (d) => d.total);
-        const prevWk = sumBetween(days, lastMonday, addDays(monday, -1), (d) => d.total);
-        const spark = [7, 6, 5, 4, 3, 2, 1, 0].map((i) => sumBetween(days, addDays(monday, -7 * i), addDays(monday, -7 * i + 6), (d) => d.total));
-        const diff = wk - prevWk;
+        const dates = Object.keys(days).sort();
+        const lastBest = days[dates.at(-1)].best;
+        const prevBest = dates.length > 1 ? days[dates.at(-2)].best : null;
+        const spark = dates.slice(-8).map((d) => days[d].best);
+        const diff = prevBest == null ? 0 : lastBest - prevBest;
         return `
-          <div class="row tap" data-ex="${e.id}">
-            <div class="main"><div class="t">${esc(e.name)}</div>
-              <div class="s">${cap(e.family || "")} · ${Object.keys(days).length} sesiones</div></div>
-            <div class="spark">${sparkline(spark)}</div>
-            <div class="r"><div class="t">${wk}${u.short}</div>
-              <div class="s ${diff > 0 ? "up" : diff < 0 ? "down" : ""}">${diff > 0 ? "+" : diff < 0 ? "−" : ""}${Math.abs(diff)} esta sem.</div></div>
-          </div>`;
+          <button class="tile" data-ex="${e.id}">
+            <div class="tile-name">${esc(e.name)}</div>
+            <div class="tile-value">${lastBest}<small>${u.short.trim()}</small></div>
+            <div class="tile-delta ${diff > 0 ? "up" : diff < 0 ? "down" : ""}">${prevBest == null ? "Mejor serie" : `${diff > 0 ? "▲ +" : diff < 0 ? "▼ −" : "= "}${Math.abs(diff)}`}</div>
+            <div class="tile-spark">${sparkline(spark, true)}</div>
+          </button>`;
       }).join("")}
     </div>
-    ${sessions}`;
+    ${sessions}
+    ${newWorkoutBtn()}`;
   bindCalisteniaCommon();
 
   lineChart($("#pl-chart"), pts, {
