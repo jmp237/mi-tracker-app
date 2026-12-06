@@ -609,7 +609,10 @@ async function viewCarreras() {
   const elev = cur.reduce((s, r) => s + (r.elevation_gain_m || 0), 0);
   const curPace = paceSec(sec(cur), kmCur * 1000), prevPace = paceSec(sec(prev), kmPrev * 1000);
 
-  const heroDelta = deltaHtml(kmCur, kmPrev, { unit: " km", suffix: "vs periodo anterior" });
+  // Sin datos del periodo anterior no tiene sentido comparar (p. ej. antes de sincronizar)
+  const heroDelta = prev.length
+    ? deltaHtml(kmCur, kmPrev, { unit: " km", suffix: "vs periodo anterior" })
+    : `<span class="when">${cur.length} carreras · sin datos del periodo anterior</span>`;
   el.innerHTML = `
     ${hero("c", `Kilómetros · ${RANGE_NAME[R]}`, `${num(kmCur)}<small>km</small>`, heroDelta)}
     <div class="chart" id="c-chart"></div>
