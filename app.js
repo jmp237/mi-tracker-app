@@ -249,16 +249,18 @@ async function viewHoy() {
   const today = localISO();
   const monday = mondayOf(today);
 
-  const [cks, gd, runs, wos, eaten, gsleep] = await Promise.all([
+  const [cks, gd, runs, wos, eaten, gsleep, target] = await Promise.all([
     db.from("daily_checkin").select("*").gte("date", addDays(today, -400)).order("date"),
     db.from("garmin_daily").select("*").eq("date", today).maybeSingle(),
     db.from("garmin_activities").select("date,distance_m,duration_s,avg_hr").ilike("type", "%running%").gte("date", monday).order("start_time", { ascending: false }),
     db.from("workouts").select("id").gte("date", monday),
-    db.from("meals").select("grams,food:foods(kcal_100g,protein_100g)").eq("date", today),
+    db.from("meals").select("grams,food:foods(kcal_100g,protein_100g,carbs_100g,fat_100g)").eq("date", today),
     db.from("garmin_daily").select("date,sleep_seconds,sleep_score").gte("date", addDays(today, -400)).not("sleep_seconds", "is", null),
+    dayTarget(today),
   ]);
   [cks, gd, runs, wos, eaten, gsleep].forEach((r) => check(r.error));
-  const ate = (eaten.data || []).reduce((a, m) => { const x = macroOf(m.food, m.grams); return { kcal: a.kcal + x.kcal, p: a.p + x.p }; }, { kcal: 0, p: 0 });
+  const ate = sumMacros((eaten.data || []).map((m) => macroOf(m.food, m.grams)));
+  const left = target.target ? target.target - ate.kcal : null;
 
   const all = cks.data || [];
   const sleepBy = Object.fromEntries((gsleep.data || []).map((r) => [r.date, r]));
@@ -299,12 +301,19 @@ async function viewHoy() {
   const lastRun = (runs.data || [])[0];
 
   el.innerHTML = `
-    ${hero("h", "Preparación", pToday ?? "—", heroDelta)}
-    <div class="mini-grid">
+    <div class="mini-grid top">
       ${miniTile("rh", "Horas de sueño", rest.hours)}
       ${miniTile("rq", "Calidad del sueño", rest.qual)}
     </div>
     ${rangesHtml("h-ranges", [[7, "1S"], [30, "1M"], [90, "3M"], [365, "1A"]], hoyRange)}
+
+    <h2 class="section-title">Comida hoy <button id="h-food" class="btn link">Ver todo ›</button></h2>
+    <div class="food-sum" id="h-food-sum">
+      <div class="fs-kcal">${fmtKcal(ate.kcal)}<small>${target.target ? ` / ${fmtKcal(target.target)}` : ""} kcal</small></div>
+      <div class="fs-left">${left == null ? `<span class="when">Rellena tu perfil para ver tu objetivo</span>`
+        : left >= 0 ? `<span class="up">Te quedan ${fmtKcal(left)} kcal</span>` : `<span class="down">Te pasas ${fmtKcal(-left)} kcal</span>`}</div>
+      ${macroBars(ate, target)}
+    </div>
 
     <h2 class="section-title">Check-in ${done ? `<button id="ck-edit" class="btn link">Editar</button>` : ""}</h2>
     <div id="ck"></div>
@@ -331,8 +340,6 @@ async function viewHoy() {
       ["Carreras", (runs.data || []).length],
       ["Calistenia", (wos.data || []).length],
       ["Última carrera", lastRun ? shortDate(lastRun.date) : "–"],
-      ["Comido hoy", `${fmtKcal(ate.kcal)} kcal`],
-      ["Proteína hoy", `${num(ate.p, 0)} g`],
     ])}`;
 
   renderCheckin(done, g);
@@ -351,6 +358,8 @@ async function viewHoy() {
   }
   bindRanges("h-ranges", (r) => { hoyRange = Number(r); viewHoy(); });
   $("#ck-edit")?.addEventListener("click", () => { editingCheckin = true; viewHoy(); });
+  $("#h-food").addEventListener("click", () => openView("comida"));
+  $("#h-food-sum").addEventListener("click", () => openView("comida"));
 }
 
 function renderCheckin(done, g) {
@@ -1120,6 +1129,17 @@ const macroOf = (food, grams) => ({
 });
 const sumMacros = (list) => list.reduce((a, m) => ({ kcal: a.kcal + m.kcal, p: a.p + m.p, c: a.c + m.c, f: a.f + m.f }), { kcal: 0, p: 0, c: 0, f: 0 });
 const fmtKcal = (v) => Math.round(v).toLocaleString("es-ES");
+function macroBars(tot, t) {
+  const bar = (label, val, goal) => {
+    const pct = goal ? Math.min(100, (val / goal) * 100) : 0;
+    return `
+      <div class="mbar">
+        <div class="mbar-top"><span>${label}</span><b>${num(val, 0)}${goal ? `<em> / ${num(goal, 0)} g</em>` : " g"}</b></div>
+        <div class="mbar-track"><span style="width:${pct}%" class="${goal && val >= goal * 0.95 ? "done" : ""}"></span></div>
+      </div>`;
+  };
+  return `<div class="macros">${bar("Proteína", tot.p, t.protein)}${bar("Carbohidratos", tot.c, t.carbs)}${bar("Grasa", tot.f, t.fat)}</div>`;
+}
 
 /**
  * Gasto y objetivo de un día:
@@ -1216,11 +1236,7 @@ async function viewComida() {
     </div>
     ${hero("f", `Calorías · ${dayLabel}`, `${fmtKcal(tot.kcal)}<small>kcal</small>`, heroDelta)}
 
-    <div class="macros">
-      ${bar("Proteína", tot.p, t.protein)}
-      ${bar("Carbohidratos", tot.c, t.carbs)}
-      ${bar("Grasa", tot.f, t.fat)}
-    </div>
+    ${macroBars(tot, t)}
 
     ${MEAL_TYPES.map(([key, label]) => {
       const list = items.filter((m) => (m.meal_type || "snack") === key);

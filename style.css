@@ -204,6 +204,19 @@ input[type="checkbox"] { width: 22px; height: 22px; -webkit-appearance: checkbox
 .chart.mini-chart { height: 64px; margin: 6px 0 0; }
 .chart.mini-chart .empty-chart { font-size: 12px; padding: 0 4px; place-items: center start; text-align: left; }
 
+.mini-grid.top { margin-top: 10px; }
+.mini-grid.top .mini-label { font-size: 15px; }
+.mini-grid.top .mini-value { font-size: 34px; letter-spacing: -0.04em; }
+.mini-grid.top .mini-value small { font-size: 18px; }
+.mini-grid.top .chart.mini-chart { height: 80px; }
+
+/* resumen de comida en Hoy */
+.food-sum { cursor: pointer; padding-top: 6px; }
+.food-sum .fs-kcal { font-size: 34px; font-weight: 700; letter-spacing: -0.04em; }
+.food-sum .fs-kcal small { font-size: 17px; font-weight: 600; color: var(--muted); margin-left: 4px; letter-spacing: 0; }
+.food-sum .fs-left { font-size: 15px; font-weight: 600; margin-top: 2px; }
+.food-sum .macros { margin-top: 14px; }
+
 /* ---------- Zonas de pulso y fases de sueño ---------- */
 .zbar, .sleepbar { display: flex; gap: 2px; height: 12px; margin: 14px 0 10px; }
 .zbar span, .sleepbar span { border-radius: 3px; min-width: 3px; }
