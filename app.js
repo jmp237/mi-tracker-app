@@ -182,6 +182,8 @@ async function openView(name) {
   document.querySelectorAll(".tabbar button").forEach((b) => b.classList.toggle("active", b.dataset.view === name));
   document.querySelectorAll(".view").forEach((v) => v.classList.toggle("hidden", v.id !== "view-" + name));
   $("#view-title").textContent = TITLES[name];
+  pgDetail = null;   // al cambiar de pestaña, Progreso vuelve a la lista
+  setBack(null);
   window.scrollTo(0, 0);
   try { await VIEWS[name](); } catch (err) { console.error(err); }
 }
@@ -656,87 +658,254 @@ async function viewCarreras() {
 }
 
 // =====================================================================
-// PROGRESO
+// PROGRESO — lista de ejercicios ("cartera") y ficha de cada ejercicio
 // =====================================================================
-const PG_RANGES = [[30, "1M"], [90, "3M"], [365, "1A"], [100000, "Todo"]];
-let pgRange = 100000;
-let pgExercise = null;
+const PG_RANGES = [[7, "1S"], [30, "1M"], [90, "3M"], [365, "1A"], [100000, "Todo"]];
+const METRICS = [["volumen", "Volumen"], ["series", "Series"], ["mejor", "Mejor serie"]];
+let pgRange = 90;
+let pgMetric = "volumen";
+let pgDetail = null;      // id del ejercicio abierto (null = lista)
+let pgListRange = 90;
 
-async function viewProgreso() {
-  await loadExercises();
-  const el = $("#view-progreso");
+// Carga todas las series y las agrupa: ejercicio → fecha → { sets, best, total, kg }
+async function loadExerciseStats() {
   const { data, error } = await db.from("workout_sets")
-    .select("exercise_id,reps,seconds,extra_weight_kg,workouts!inner(date)");
+    .select("exercise_id,set_number,reps,seconds,extra_weight_kg,workouts!inner(date)");
   check(error);
-
-  // por ejercicio → por fecha: mejor serie, total y lastre máximo
   const stats = {};
   for (const s of data) {
     const ex = exById(s.exercise_id);
     if (!ex) continue;
     const v = (ex.is_isometric ? s.seconds : s.reps) || 0;
-    const day = ((stats[ex.id] ??= {})[s.workouts.date] ??= { best: 0, total: 0, kg: 0 });
+    const day = ((stats[ex.id] ??= {})[s.workouts.date] ??= { sets: [], best: 0, total: 0, kg: 0 });
+    day.sets.push({ n: s.set_number, v, kg: s.extra_weight_kg || 0 });
     day.best = Math.max(day.best, v);
     day.total += v;
     day.kg = Math.max(day.kg, s.extra_weight_kg || 0);
   }
+  for (const ex of Object.values(stats)) for (const d of Object.values(ex)) d.sets.sort((a, b) => a.n - b.n);
+  return stats;
+}
+
+const unitsOf = (ex) => ex.is_isometric
+  ? { short: "s", word: "seg", long: "Segundos" }
+  : { short: " reps", word: "reps", long: "Repeticiones" };
+
+// suma de un campo entre dos fechas (incluidas)
+function sumBetween(days, from, to, fn) {
+  let s = 0;
+  for (const [d, v] of Object.entries(days)) if (d >= from && d <= to) s += fn(v);
+  return s;
+}
+
+function sparkline(values) {
+  if (values.length < 2 || values.every((v) => v === 0)) return `<svg width="64" height="26"></svg>`;
+  const max = Math.max(...values), min = Math.min(...values);
+  const pts = values.map((v, i) => `${(i / (values.length - 1)) * 62 + 1},${25 - ((v - min) / (max - min || 1)) * 23}`).join(" ");
+  const color = values.at(-1) >= values[0] ? "var(--up)" : "var(--down)";
+  return `<svg width="64" height="26" viewBox="0 0 64 26"><polyline points="${pts}" fill="none" stroke="${color}" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/></svg>`;
+}
+
+async function viewProgreso() {
+  await loadExercises();
+  const stats = await loadExerciseStats();
+  setBack(pgDetail ? "Progreso" : null);
+  if (pgDetail && stats[pgDetail] && exById(pgDetail)) return renderExerciseDetail(stats, exById(pgDetail));
+  pgDetail = null;
+  setBack(null);
+  renderExerciseList(stats);
+}
+
+// ---------- Lista ----------
+function renderExerciseList(stats) {
+  const el = $("#view-progreso");
+  const today = localISO();
+  const monday = mondayOf(today);
+  const lastMonday = addDays(monday, -7);
   const withData = exercises.filter((e) => stats[e.id]);
+
   if (!withData.length) {
-    el.innerHTML = `${hero("p", "Progreso", "—", `<span class="when">Registra entrenos de calistenia para ver cómo mejoras en cada ejercicio.</span>`)}`;
+    el.innerHTML = `
+      ${hero("p", "Series esta semana", "0", `<span class="when">Registra entrenos en la pestaña Entrenar y aquí aparecerá cada ejercicio con su evolución.</span>`)}`;
     return;
   }
-  if (!withData.some((e) => e.id === pgExercise)) pgExercise = withData[0].id;
 
-  const ex = exById(pgExercise);
-  const unit = ex.is_isometric ? "s" : " reps";
-  const since = addDays(localISO(), -(pgRange - 1));
-  const dates = Object.keys(stats[ex.id]).filter((d) => d >= since).sort();
-  const pts = dates.map((d) => ({ date: d, v: stats[ex.id][d].best }));
-  const lastV = pts.at(-1)?.v ?? null, firstV = pts[0]?.v ?? null;
-  const allDays = Object.values(stats[ex.id]);
-  const record = Math.max(...allDays.map((d) => d.best));
-  const maxKg = Math.max(...allDays.map((d) => d.kg));
-  const volume = dates.reduce((s, d) => s + stats[ex.id][d].total, 0);
+  // series totales por semana (todas las del ejercicio) para la gráfica de arriba
+  const weeks = [];
+  const nWeeks = Math.max(2, Math.ceil(Math.min(pgListRange, 365) / 7));
+  for (let i = nWeeks - 1; i >= 0; i--) weeks.push(addDays(monday, -7 * i));
+  const setsInWeek = (w) => withData.reduce((s, e) => s + sumBetween(stats[e.id], w, addDays(w, 6), (d) => d.sets.length), 0);
+  const pts = weeks.map((w) => ({ date: w, v: setsInWeek(w) }));
+  const thisWeek = setsInWeek(monday), lastWeek = setsInWeek(lastMonday);
+  const heroDelta = deltaHtml(thisWeek, lastWeek, { decimals: 0, suffix: "vs semana pasada" });
 
-  const heroDelta = pts.length > 1
-    ? deltaHtml(lastV, firstV, { unit, decimals: 0, suffix: `desde el ${shortDate(pts[0].date)}` })
-    : `<span class="when">${pts.length ? niceDate(pts[0].date) : "Sin sesiones en este periodo"}</span>`;
+  // ordenar: los entrenados más recientemente primero
+  const lastDate = (e) => Object.keys(stats[e.id]).sort().at(-1);
+  withData.sort((a, b) => lastDate(b).localeCompare(lastDate(a)));
 
   el.innerHTML = `
-    <div class="chips" id="pg-chips">
-      ${withData.map((e) => `<button class="chip ${e.id === pgExercise ? "active" : ""}" data-ex="${e.id}">${esc(e.name)}</button>`).join("")}
+    ${hero("p", "Series esta semana", thisWeek, heroDelta)}
+    <div class="chart" id="pl-chart"></div>
+    ${rangesHtml("pl-ranges", [[30, "1M"], [90, "3M"], [180, "6M"], [365, "1A"]], pgListRange)}
+
+    <h2 class="section-title">Mis ejercicios</h2>
+    <div class="rows" id="pl-list">
+      ${withData.map((e) => {
+        const u = unitsOf(e);
+        const days = stats[e.id];
+        const wk = sumBetween(days, monday, today, (d) => d.total);
+        const prevWk = sumBetween(days, lastMonday, addDays(monday, -1), (d) => d.total);
+        const spark = [7, 6, 5, 4, 3, 2, 1, 0].map((i) => sumBetween(days, addDays(monday, -7 * i), addDays(monday, -7 * i + 6), (d) => d.total));
+        const diff = wk - prevWk;
+        return `
+          <div class="row tap" data-ex="${e.id}">
+            <div class="main"><div class="t">${esc(e.name)}</div>
+              <div class="s">${cap(e.family || "")} · ${Object.keys(days).length} sesiones</div></div>
+            <div class="spark">${sparkline(spark)}</div>
+            <div class="r"><div class="t">${wk}${u.short}</div>
+              <div class="s ${diff > 0 ? "up" : diff < 0 ? "down" : ""}">${diff > 0 ? "+" : diff < 0 ? "−" : ""}${Math.abs(diff)} esta sem.</div></div>
+          </div>`;
+      }).join("")}
+    </div>`;
+
+  lineChart($("#pl-chart"), pts, {
+    onScrub: (i) => {
+      if (i == null) { $("#p-value").textContent = thisWeek; $("#p-delta").innerHTML = heroDelta; return; }
+      $("#p-value").textContent = pts[i].v;
+      $("#p-delta").innerHTML = `<span class="when">Semana del ${shortDate(pts[i].date)}</span>`;
+    },
+  });
+  bindRanges("pl-ranges", (r) => { pgListRange = Number(r); viewProgreso(); });
+  $("#pl-list").addEventListener("click", (e) => {
+    const r = e.target.closest("[data-ex]");
+    if (r) openExercise(Number(r.dataset.ex));
+  });
+}
+
+function openExercise(id) {
+  pgDetail = id;
+  history.pushState({ ex: id }, "");
+  window.scrollTo(0, 0);
+  viewProgreso();
+}
+
+// ---------- Ficha de un ejercicio ----------
+function renderExerciseDetail(stats, ex) {
+  const el = $("#view-progreso");
+  const u = unitsOf(ex);
+  const days = stats[ex.id];
+  const dates = Object.keys(days).sort();
+  const today = localISO();
+  const R = pgRange;
+  const start = R >= 100000 ? dates[0] : addDays(today, -(R - 1));
+  const prevStart = addDays(start, -R);
+  const inRange = dates.filter((d) => d >= start);
+  const monday = mondayOf(today), lastMonday = addDays(monday, -7);
+
+  // --- métrica principal (número grande + gráfica) ---
+  let value, heroDelta, pts, fmtV;
+  if (pgMetric === "mejor") {
+    pts = inRange.map((d) => ({ date: d, v: days[d].best }));
+    fmtV = (v) => `${v}<small>${u.word}</small>`;
+    value = pts.length ? pts.at(-1).v : null;
+    heroDelta = pts.length > 1
+      ? deltaHtml(value, pts[0].v, { unit: u.short, decimals: 0, suffix: `desde el ${shortDate(pts[0].date)}` })
+      : `<span class="when">${pts.length ? niceDate(pts[0].date) : "Sin sesiones en este periodo"}</span>`;
+  } else {
+    const fn = pgMetric === "series" ? (d) => d.sets.length : (d) => d.total;
+    fmtV = (v) => pgMetric === "series" ? `${v}<small>series</small>` : `${v}<small>${u.word}</small>`;
+    pts = [];
+    let acc = 0;
+    for (let d = start; d <= today; d = addDays(d, 1)) { acc += days[d] ? fn(days[d]) : 0; pts.push({ date: d, v: acc }); }
+    value = acc;
+    const prev = sumBetween(days, prevStart, addDays(start, -1), fn);
+    const hasPrev = dates[0] < start;
+    heroDelta = hasPrev && R < 100000
+      ? deltaHtml(value, prev, { decimals: 0, suffix: "vs periodo anterior" })
+      : `<span class="when">${inRange.length} sesiones${R >= 100000 ? " en total" : ""}</span>`;
+  }
+  const metricLabel = { volumen: `${u.long} · ${R >= 100000 ? "todo" : "periodo"}`, series: `Series · ${R >= 100000 ? "todo" : "periodo"}`, mejor: "Mejor serie · última sesión" }[pgMetric];
+
+  // --- esta semana ---
+  const wk = (fn) => sumBetween(days, monday, today, fn);
+  const pwk = (fn) => sumBetween(days, lastMonday, addDays(monday, -1), fn);
+  const wkSets = wk((d) => d.sets.length), wkTotal = wk((d) => d.total), wkSessions = wk(() => 1);
+  const wkBest = Math.max(0, ...dates.filter((d) => d >= monday).map((d) => days[d].best));
+
+  // --- datos clave ---
+  const all = Object.values(days);
+  const record = Math.max(...all.map((d) => d.best));
+  const recordDate = dates.find((d) => days[d].best === record);
+  const maxKg = Math.max(...all.map((d) => d.kg));
+  const totalSets = all.reduce((s, d) => s + d.sets.length, 0);
+  const last4w = sumBetween(days, addDays(today, -27), today, () => 1);
+
+  el.innerHTML = `
+    <div class="seg" id="pd-metric">
+      ${METRICS.map(([k, l]) => `<button data-m="${k}" class="${k === pgMetric ? "active" : ""}">${l}</button>`).join("")}
     </div>
-    ${hero("p", `${esc(ex.name)} · mejor serie`, lastV != null ? `${lastV}<small>${unit.trim()}</small>` : "—", heroDelta)}
-    <div class="chart" id="p-chart"></div>
-    ${rangesHtml("p-ranges", PG_RANGES, pgRange)}
+    ${hero("p", `${esc(ex.name)} · ${metricLabel}`, value != null ? fmtV(value) : "—", heroDelta)}
+    <div class="chart" id="pd-chart"></div>
+    ${rangesHtml("pd-ranges", PG_RANGES, R)}
+
+    <h2 class="section-title">Esta semana</h2>
+    ${kv([
+      ["Series", wkSets],
+      [u.long, wkTotal],
+      ["Sesiones", wkSessions],
+      ["Mejor serie", wkBest ? `${wkBest}${u.short}` : "–"],
+    ])}
+    <p class="note">vs semana pasada: ${deltaHtml(wkSets, pwk((d) => d.sets.length), { unit: " series", decimals: 0 })} · ${deltaHtml(wkTotal, pwk((d) => d.total), { unit: u.short, decimals: 0 })}</p>
 
     <h2 class="section-title">Datos clave</h2>
     ${kv([
-      ["Récord", `${record}${unit}`],
+      ["Récord", `${record}${u.short}`],
+      ["Fecha récord", recordDate ? shortDate(recordDate) : "–"],
       ["Lastre máx.", maxKg ? `${num(maxKg, 1)} kg` : "–"],
       ["Sesiones", dates.length],
-      ["Volumen", `${volume}${unit}`],
-    ])}`;
+      ["Series/sesión", num(totalSets / dates.length, 1)],
+      ["Frecuencia", `${num(last4w / 4, 1)}/sem`],
+    ])}
 
-  lineChart($("#p-chart"), pts, {
-    empty: "Necesitas al menos 2 sesiones de este ejercicio para ver la evolución.",
+    <h2 class="section-title">Sesiones</h2>
+    <div class="rows">
+      ${[...dates].reverse().slice(0, 30).map((d) => {
+        const day = days[d];
+        const detail = day.sets.map((s) => `${s.v}${s.kg ? `<span class="muted">+${num(s.kg, 1)}</span>` : ""}`).join(" · ");
+        return row({ t: niceDate(d), s: detail, rt: `${day.total}${u.short}`, rs: `${day.sets.length} series` });
+      }).join("")}
+    </div>`;
+
+  lineChart($("#pd-chart"), pts, {
+    empty: "Necesitas al menos 2 sesiones en este periodo para ver la evolución.",
     onScrub: (i) => {
-      if (i == null) {
-        $("#p-value").innerHTML = lastV != null ? `${lastV}<small>${unit.trim()}</small>` : "—";
-        $("#p-delta").innerHTML = heroDelta;
-        return;
-      }
-      const day = stats[ex.id][pts[i].date];
-      $("#p-value").innerHTML = `${pts[i].v}<small>${unit.trim()}</small>`;
-      $("#p-delta").innerHTML = `<span class="when">${niceDate(pts[i].date)} · total ${day.total}${unit}${day.kg ? ` · +${num(day.kg, 1)} kg` : ""}</span>`;
+      if (i == null) { $("#p-value").innerHTML = value != null ? fmtV(value) : "—"; $("#p-delta").innerHTML = heroDelta; return; }
+      $("#p-value").innerHTML = fmtV(pts[i].v);
+      const day = days[pts[i].date];
+      $("#p-delta").innerHTML = `<span class="when">${niceDate(pts[i].date)}${day ? ` · ${day.sets.length} series, ${day.total}${u.short}` : ""}</span>`;
     },
   });
-  bindRanges("p-ranges", (r) => { pgRange = Number(r); viewProgreso(); });
-  $("#pg-chips").addEventListener("click", (e) => {
-    const b = e.target.closest("[data-ex]");
-    if (b) { pgExercise = Number(b.dataset.ex); viewProgreso(); }
+  bindRanges("pd-ranges", (r) => { pgRange = Number(r); viewProgreso(); });
+  $("#pd-metric").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-m]");
+    if (b) { pgMetric = b.dataset.m; viewProgreso(); }
   });
 }
+
+// ---------- Botón "atrás" y gesto de volver ----------
+function setBack(label) {
+  $("#back").classList.toggle("hidden", !label);
+  $("#view-title").classList.toggle("hidden", !!label);
+  if (label) $("#back-label").textContent = label;
+}
+$("#back").addEventListener("click", () => {
+  if (history.state?.ex) history.back();
+  else { pgDetail = null; viewProgreso(); }
+});
+window.addEventListener("popstate", () => {
+  if (currentView === "progreso" && pgDetail) { pgDetail = null; viewProgreso(); }
+});
+
 
 const VIEWS = { hoy: viewHoy, entrenar: viewEntrenar, carreras: viewCarreras, progreso: viewProgreso };
 

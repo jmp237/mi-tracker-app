@@ -192,3 +192,21 @@ input[type="checkbox"] { width: 22px; height: 22px; -webkit-appearance: checkbox
 }
 .empty { color: var(--muted); padding: 18px 0; font-size: 15px; }
 .note { color: var(--muted); font-size: 13px; margin-top: 10px; }
+
+/* ---------- Progreso: lista y ficha ---------- */
+.topbar .back {
+  display: flex; align-items: center; gap: 2px; margin-left: -8px;
+  background: none; border: 0; color: var(--text); font: inherit; font-size: 17px; font-weight: 600; cursor: pointer; padding: 4px;
+}
+.topbar .back svg.i { width: 22px; height: 22px; stroke-width: 2.2; }
+.row.tap { cursor: pointer; }
+.row.tap:active { opacity: .6; }
+.row .spark { flex: none; display: flex; align-items: center; }
+.row .r .s.up, .row .r .s.down { font-weight: 600; }
+.row .s .muted { color: var(--faint); font-size: 12px; margin-left: 1px; }
+.seg { display: grid; grid-template-columns: repeat(3, 1fr); background: var(--field); border-radius: 10px; padding: 3px; margin-top: 6px; }
+.seg button {
+  background: none; border: 0; color: var(--muted); font: inherit; font-size: 13px; font-weight: 600;
+  padding: 7px 0; border-radius: 8px; cursor: pointer;
+}
+.seg button.active { background: var(--field-2); color: var(--text); }

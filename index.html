@@ -12,7 +12,7 @@
   <link rel="apple-touch-icon" href="icons/icon-180.png">
   <link rel="icon" href="icons/icon-192.png">
   <link rel="manifest" href="manifest.webmanifest">
-  <link rel="stylesheet" href="style.css?v=5">
+  <link rel="stylesheet" href="style.css?v=6">
 </head>
 <body>
   <svg width="0" height="0" style="position:absolute">
@@ -25,6 +25,7 @@
     <symbol id="i-heart" viewBox="0 0 24 24"><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/></symbol>
     <symbol id="i-battery" viewBox="0 0 24 24"><rect x="3" y="7" width="16" height="10" rx="2"/><path d="M21 11v2"/></symbol>
     <symbol id="i-wave" viewBox="0 0 24 24"><path d="M2 12c2-4 4-4 6 0s4 4 6 0 4-4 6 0"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></symbol>
     <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></symbol>
   </svg>
 
@@ -44,6 +45,7 @@
   <section id="main" class="hidden">
     <header class="topbar">
       <span class="title" id="view-title">Hoy</span>
+      <button id="back" class="back hidden"><svg class="i"><use href="#i-chevron"/></svg><span id="back-label">Progreso</span></button>
       <button id="logout" class="icon-btn" aria-label="Cerrar sesión"><svg class="i"><use href="#i-logout"/></svg></button>
     </header>
 
@@ -63,6 +65,6 @@
   </section>
 
   <div id="toast" class="toast hidden"></div>
-  <script type="module" src="app.js?v=5"></script>
+  <script type="module" src="app.js?v=6"></script>
 </body>
 </html>
