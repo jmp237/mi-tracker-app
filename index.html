@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Mi Tracker</title>
+  <meta name="theme-color" content="#0f1115">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Mi Tracker">
+  <link rel="apple-touch-icon" href="icons/icon-180.png">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <!-- Pantalla de login -->
+  <section id="login" class="screen hidden">
+    <div class="login-box">
+      <h1>Mi Tracker</h1>
+      <p class="muted">Calistenia · Running · Dieta</p>
+      <form id="login-form">
+        <input id="login-email" type="email" placeholder="Email" autocomplete="username" required>
+        <input id="login-password" type="password" placeholder="Contraseña" autocomplete="current-password" required>
+        <button type="submit" class="btn primary">Entrar</button>
+        <p id="login-error" class="error"></p>
+      </form>
+    </div>
+  </section>
+
+  <!-- App principal -->
+  <section id="main" class="hidden">
+    <header class="topbar">
+      <h2 id="view-title">Hoy</h2>
+      <button id="logout" class="btn ghost small" title="Cerrar sesión">Salir</button>
+    </header>
+
+    <main id="content">
+      <div id="view-hoy" class="view"></div>
+      <div id="view-entrenar" class="view hidden"></div>
+      <div id="view-carreras" class="view hidden"></div>
+      <div id="view-progreso" class="view hidden"></div>
+    </main>
+
+    <nav class="tabbar">
+      <button data-view="hoy" class="active"><span class="ico">☀️</span>Hoy</button>
+      <button data-view="entrenar"><span class="ico">💪</span>Entrenar</button>
+      <button data-view="carreras"><span class="ico">🏃</span>Carreras</button>
+      <button data-view="progreso"><span class="ico">📈</span>Progreso</button>
+    </nav>
+  </section>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
