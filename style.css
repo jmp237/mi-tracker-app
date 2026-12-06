@@ -153,6 +153,7 @@ input[type="checkbox"] { width: 22px; height: 22px; -webkit-appearance: checkbox
 .ck-row { padding: 14px 0; border-bottom: 1px solid var(--divider); }
 .ck-row .label { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 10px; }
 .ck-row .label b { font-weight: 600; }
+.ck-row .label b small { display: block; font-size: 13px; font-weight: 500; color: var(--muted); margin-top: 1px; }
 .ck-row .label span { font-size: 13px; color: var(--faint); }
 .scale { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; }
 .scale button {

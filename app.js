@@ -216,14 +216,17 @@ function exerciseOptions() {
 // =====================================================================
 const CHECKIN_FIELDS = [
   { key: "energy", label: "Energía", lo: "agotado", hi: "a tope", positive: true },
-  { key: "soreness", label: "Agujetas", lo: "nada", hi: "muchas", positive: false },
+  { key: "soreness_legs", label: "Agujetas piernas", sub: "correr, pierna", lo: "nada", hi: "muchas", positive: false },
+  { key: "soreness_upper", label: "Agujetas tren superior", sub: "empuje, tirón, core", lo: "nada", hi: "muchas", positive: false },
   { key: "stress", label: "Estrés", lo: "tranquilo", hi: "mucho", positive: false },
   { key: "sleep_quality", label: "Sueño", lo: "fatal", hi: "genial", positive: true },
 ];
 const goodness = (f, n) => (f.positive ? n : 6 - n);
+// agujetas del día = las peores de las dos zonas (los check-ins antiguos solo tienen "soreness")
+const sorenessOf = (c) => (c.soreness_legs || c.soreness_upper ? Math.max(c.soreness_legs || 0, c.soreness_upper || 0) : c.soreness);
 function readiness(c) {
-  if (!c || !c.energy || !c.soreness || !c.stress || !c.sleep_quality) return null;
-  const score = c.energy + (6 - c.soreness) + (6 - c.stress) + c.sleep_quality; // 4..20
+  if (!c || !c.energy || !sorenessOf(c) || !c.stress || !c.sleep_quality) return null;
+  const score = c.energy + (6 - sorenessOf(c)) + (6 - c.stress) + c.sleep_quality; // 4..20
   return Math.round(((score - 4) / 16) * 100);
 }
 function readinessText(p) {
@@ -319,7 +322,7 @@ function renderCheckin(done, g) {
   const box = $("#ck");
   if (done) {
     box.innerHTML = kv([
-      ...CHECKIN_FIELDS.map((f) => [f.label, `${checkin[f.key]}/5`]),
+      ...CHECKIN_FIELDS.map((f) => [f.label.replace("Agujetas tren superior", "Agujetas arriba"), checkin[f.key] ? `${checkin[f.key]}/5` : "–"]),
       ["Horas dormidas", checkin.sleep_hours ? `${num(checkin.sleep_hours)} h` : "–"],
       ["Notas", checkin.notes ? "✓" : "–"],
     ]) + (checkin.notes ? `<p class="note">📝 ${esc(checkin.notes)}</p>` : "");
@@ -328,7 +331,7 @@ function renderCheckin(done, g) {
   box.innerHTML = `
     ${CHECKIN_FIELDS.map((f) => `
       <div class="ck-row">
-        <div class="label"><b>${f.label}</b><span>1 ${f.lo} · 5 ${f.hi}</span></div>
+        <div class="label"><b>${f.label}${f.sub ? `<small>${f.sub}</small>` : ""}</b><span>1 ${f.lo} · 5 ${f.hi}</span></div>
         <div class="scale" data-key="${f.key}">
           ${[1, 2, 3, 4, 5].map((n) => `<button data-n="${n}" class="c${goodness(f, n)} ${checkin[f.key] === n ? "sel" : ""}">${n}</button>`).join("")}
         </div>
@@ -355,7 +358,9 @@ function renderCheckin(done, g) {
     const sleep = $("#ck-sleep").value.replace(",", ".");
     const { error } = await db.from("daily_checkin").upsert({
       date: localISO(),
-      energy: checkin.energy, soreness: checkin.soreness, stress: checkin.stress, sleep_quality: checkin.sleep_quality,
+      energy: checkin.energy, stress: checkin.stress, sleep_quality: checkin.sleep_quality,
+      soreness_legs: checkin.soreness_legs, soreness_upper: checkin.soreness_upper,
+      soreness: Math.max(checkin.soreness_legs, checkin.soreness_upper),
       sleep_hours: sleep === "" ? null : Number(sleep),
       notes: $("#ck-notes").value.trim() || null,
     }, { onConflict: "date" });
