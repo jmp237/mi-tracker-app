@@ -170,14 +170,14 @@ db.auth.onAuthStateChange((event, session) => {
 // =====================================================================
 // Navegación
 // =====================================================================
-const TITLES = { hoy: "Hoy", entrenar: "Entrenar", carreras: "Carreras", comida: "Comida", progreso: "Progreso", perfil: "Perfil" };
+const TITLES = { hoy: "Hoy", entrenar: "Nuevo entreno", carreras: "Carreras", comida: "Comida", progreso: "Calistenia", perfil: "Perfil" };
 let currentView = "hoy";
 
 document.querySelectorAll(".tabbar button").forEach((b) => b.addEventListener("click", () => openView(b.dataset.view)));
 
 async function openView(name) {
   currentView = name;
-  document.querySelectorAll(".tabbar button").forEach((b) => b.classList.toggle("active", b.dataset.view === name));
+  document.querySelectorAll(".tabbar button").forEach((b) => b.classList.toggle("active", b.dataset.view === (name === "entrenar" ? "progreso" : name)));
   document.querySelectorAll(".view").forEach((v) => v.classList.toggle("hidden", v.id !== "view-" + name));
   $("#view-title").textContent = TITLES[name];
   pgDetail = null;   // al cambiar de pestaña, las fichas se cierran
@@ -415,30 +415,18 @@ const newDraft = () => ({ date: localISO(), blocks: [], rpe: "", notes: "" });
 let draft = JSON.parse(localStorage.getItem(DRAFT_KEY) || "null") || newDraft();
 const saveDraft = () => localStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
 
+function openWorkout() {
+  history.pushState({ detail: true }, "");
+  openView("entrenar");
+}
+
 async function viewEntrenar() {
+  setBack("Calistenia");
   await loadExercises();
   const el = $("#view-entrenar");
-  const today = localISO();
-  const monthStart = today.slice(0, 8) + "01";
-  const prevMonthStart = localISO(new Date(new Date(monthStart + "T12:00:00").setMonth(new Date(monthStart + "T12:00:00").getMonth() - 1)));
-
-  const [hist, count] = await Promise.all([
-    db.from("workouts")
-      .select("id,date,rpe,notes,workout_sets(exercise_id,set_number,reps,seconds,extra_weight_kg)")
-      .order("date", { ascending: false }).order("id", { ascending: false }).limit(20),
-    db.from("workouts").select("date").gte("date", prevMonthStart),
-  ]);
-  check(hist.error); check(count.error);
-
-  const thisMonth = count.data.filter((w) => w.date >= monthStart).length;
-  const lastMonth = count.data.filter((w) => w.date < monthStart).length;
-  const prevName = new Date(prevMonthStart + "T12:00:00").toLocaleDateString("es-ES", { month: "long" });
 
   el.innerHTML = `
-    ${hero("e", "Calistenia · este mes", `${thisMonth}<small>${thisMonth === 1 ? "sesión" : "sesiones"}</small>`,
-      deltaHtml(thisMonth, lastMonth, { decimals: 0, suffix: `vs ${prevName}` }))}
-
-    <h2 class="section-title">Nuevo entreno <button id="wo-reset" class="btn link muted">Descartar</button></h2>
+    <h2 class="section-title" style="margin-top:6px">Nuevo entreno <button id="wo-reset" class="btn link muted">Descartar</button></h2>
     <div class="stack" style="margin-top:8px">
       <input type="date" id="wo-date" value="${draft.date}">
     </div>
@@ -453,12 +441,7 @@ async function viewEntrenar() {
       <button id="wo-save" class="btn primary full">Guardar entreno</button>
     </div>
 
-    <h2 class="section-title">Historial</h2>
-    <div class="rows" id="history">
-      ${hist.data.length ? hist.data.map(workoutRowHtml).join("") : `<p class="empty">Tus entrenos de calistenia aparecerán aquí.</p>`}
-    </div>
-
-    <h2 class="section-title">Crear ejercicio</h2>
+    <h2 class="section-title">¿No está tu ejercicio?</h2>
     <div class="stack" style="margin-top:8px">
       <input id="nx-name" placeholder="Nombre (p. ej. Flexiones con palmada)">
       <div class="grid-2">
@@ -485,14 +468,6 @@ async function viewEntrenar() {
   });
   $("#wo-save").addEventListener("click", saveWorkout);
   $("#nx-save").addEventListener("click", createExercise);
-  $("#history").addEventListener("click", async (e) => {
-    const b = e.target.closest("[data-del-wo]");
-    if (!b || !confirm("¿Borrar este entreno?")) return;
-    const { error } = await db.from("workouts").delete().eq("id", b.dataset.delWo);
-    check(error);
-    toast("Entreno borrado");
-    viewEntrenar();
-  });
 }
 
 function renderBlocks() {
@@ -597,7 +572,7 @@ async function saveWorkout() {
     draft = newDraft();
     saveDraft();
     toast("Entreno guardado 💪");
-    viewEntrenar();
+    if (history.state?.detail) history.back(); else openView("progreso");
   } finally {
     btn.disabled = false;
   }
@@ -911,24 +886,54 @@ function sparkline(values) {
 async function viewProgreso() {
   await loadExercises();
   const stats = await loadExerciseStats();
-  setBack(pgDetail ? "Progreso" : null);
+  setBack(pgDetail ? "Calistenia" : null);
   if (pgDetail && stats[pgDetail] && exById(pgDetail)) return renderExerciseDetail(stats, exById(pgDetail));
   pgDetail = null;
   setBack(null);
-  renderExerciseList(stats);
+  await renderExerciseList(stats);
+}
+
+const newWorkoutBtn = () => `<button id="new-wo" class="btn primary full" style="margin-top:18px">＋ ${draft.blocks.length ? `Continuar entreno (${draft.blocks.length} ${draft.blocks.length === 1 ? "ejercicio" : "ejercicios"})` : "Nuevo entreno"}</button>`;
+
+async function recentSessionsHtml() {
+  const { data, error } = await db.from("workouts")
+    .select("id,date,rpe,notes,workout_sets(exercise_id,set_number,reps,seconds,extra_weight_kg)")
+    .order("date", { ascending: false }).order("id", { ascending: false }).limit(15);
+  check(error);
+  return `
+    <h2 class="section-title">Sesiones</h2>
+    <div class="rows" id="history">
+      ${data.length ? data.map(workoutRowHtml).join("") : `<p class="empty">Tus entrenos aparecerán aquí.</p>`}
+    </div>`;
+}
+
+function bindCalisteniaCommon() {
+  $("#new-wo").addEventListener("click", openWorkout);
+  $("#history")?.addEventListener("click", async (e) => {
+    const b = e.target.closest("[data-del-wo]");
+    if (!b || !confirm("¿Borrar este entreno?")) return;
+    const { error } = await db.from("workouts").delete().eq("id", b.dataset.delWo);
+    check(error);
+    toast("Entreno borrado");
+    viewProgreso();
+  });
 }
 
 // ---------- Lista ----------
-function renderExerciseList(stats) {
+async function renderExerciseList(stats) {
   const el = $("#view-progreso");
   const today = localISO();
   const monday = mondayOf(today);
   const lastMonday = addDays(monday, -7);
   const withData = exercises.filter((e) => stats[e.id]);
 
+  const sessions = await recentSessionsHtml();
   if (!withData.length) {
     el.innerHTML = `
-      ${hero("p", "Series esta semana", "0", `<span class="when">Registra entrenos en la pestaña Entrenar y aquí aparecerá cada ejercicio con su evolución.</span>`)}`;
+      ${hero("p", "Series esta semana", "0", `<span class="when">Apunta tu primer entreno y aquí verás cada ejercicio con su evolución.</span>`)}
+      ${newWorkoutBtn()}
+      ${sessions}`;
+    bindCalisteniaCommon();
     return;
   }
 
@@ -949,6 +954,7 @@ function renderExerciseList(stats) {
     ${hero("p", "Series esta semana", thisWeek, heroDelta)}
     <div class="chart" id="pl-chart"></div>
     ${rangesHtml("pl-ranges", [[30, "1M"], [90, "3M"], [180, "6M"], [365, "1A"]], pgListRange)}
+    ${newWorkoutBtn()}
 
     <h2 class="section-title">Mis ejercicios</h2>
     <div class="rows" id="pl-list">
@@ -968,7 +974,9 @@ function renderExerciseList(stats) {
               <div class="s ${diff > 0 ? "up" : diff < 0 ? "down" : ""}">${diff > 0 ? "+" : diff < 0 ? "−" : ""}${Math.abs(diff)} esta sem.</div></div>
           </div>`;
       }).join("")}
-    </div>`;
+    </div>
+    ${sessions}`;
+  bindCalisteniaCommon();
 
   lineChart($("#pl-chart"), pts, {
     onScrub: (i) => {
@@ -1105,6 +1113,7 @@ function closeDetail() {
   if (currentView === "progreso" && pgDetail) { pgDetail = null; viewProgreso(); }
   else if (currentView === "carreras" && runDetail) { runDetail = null; viewCarreras(); }
   else if (currentView === "perfil") openView(prevView || "hoy");
+  else if (currentView === "entrenar") openView("progreso");
 }
 $("#back").addEventListener("click", () => {
   if (history.state?.detail) history.back();

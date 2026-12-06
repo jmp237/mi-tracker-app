@@ -82,7 +82,7 @@ input[type="checkbox"] { width: 22px; height: 22px; -webkit-appearance: checkbox
 
 .tabbar {
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 5;
-  display: grid; grid-template-columns: repeat(5, 1fr);
+  display: grid; grid-template-columns: repeat(4, 1fr);
   padding: 8px 8px calc(var(--safe-bottom) + 8px);
   background: rgba(0, 0, 0, .92); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
   border-top: 1px solid var(--divider);
@@ -155,7 +155,7 @@ input[type="checkbox"] { width: 22px; height: 22px; -webkit-appearance: checkbox
 .ck-row .label b { font-weight: 600; }
 .ck-row .label b small { display: block; font-size: 13px; font-weight: 500; color: var(--muted); margin-top: 1px; }
 .ck-row .label span { font-size: 13px; color: var(--faint); }
-.scale { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; }
+.scale { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
 .scale button {
   font: inherit; font-size: 16px; font-weight: 700; padding: 11px 0; border-radius: 999px;
   border: 1px solid var(--divider); background: none; color: var(--muted); cursor: pointer;
