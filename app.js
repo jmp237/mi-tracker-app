@@ -219,15 +219,18 @@ const CHECKIN_FIELDS = [
   { key: "soreness_legs", label: "Agujetas piernas", sub: "correr, pierna", lo: "nada", hi: "muchas", positive: false },
   { key: "soreness_upper", label: "Agujetas tren superior", sub: "empuje, tirón, core", lo: "nada", hi: "muchas", positive: false },
   { key: "stress", label: "Estrés", lo: "tranquilo", hi: "mucho", positive: false },
-  { key: "sleep_quality", label: "Sueño", lo: "fatal", hi: "genial", positive: true },
 ];
 const goodness = (f, n) => (f.positive ? n : 6 - n);
 // agujetas del día = las peores de las dos zonas (los check-ins antiguos solo tienen "soreness")
 const sorenessOf = (c) => (c.soreness_legs || c.soreness_upper ? Math.max(c.soreness_legs || 0, c.soreness_upper || 0) : c.soreness);
-function readiness(c) {
-  if (!c || !c.energy || !sorenessOf(c) || !c.stress || !c.sleep_quality) return null;
-  const score = c.energy + (6 - sorenessOf(c)) + (6 - c.stress) + c.sleep_quality; // 4..20
-  return Math.round(((score - 4) / 16) * 100);
+// Preparación 0-100: media de energía, agujetas, estrés (check-in) y sueño.
+// El sueño sale de la puntuación de Garmin; si esa noche no hay, de la nota antigua del check-in; si no, no cuenta.
+function readiness(c, sleepScore) {
+  if (!c || !c.energy || !sorenessOf(c) || !c.stress) return null;
+  const parts = [(c.energy - 1) / 4, (5 - sorenessOf(c)) / 4, (5 - c.stress) / 4];
+  if (sleepScore != null) parts.push(sleepScore / 100);
+  else if (c.sleep_quality) parts.push((c.sleep_quality - 1) / 4);
+  return Math.round((parts.reduce((s, x) => s + x, 0) / parts.length) * 100);
 }
 function readinessText(p) {
   if (p == null) return "";
@@ -251,17 +254,19 @@ async function viewHoy() {
     db.from("garmin_daily").select("*").eq("date", today).maybeSingle(),
     db.from("garmin_activities").select("date,distance_m,duration_s,avg_hr").ilike("type", "%running%").gte("date", monday).order("start_time", { ascending: false }),
     db.from("workouts").select("id").gte("date", monday),
-    db.from("garmin_daily").select("date,sleep_seconds").gte("date", addDays(today, -400)).not("sleep_seconds", "is", null),
+    db.from("garmin_daily").select("date,sleep_seconds,sleep_score").gte("date", addDays(today, -400)).not("sleep_seconds", "is", null),
   ]);
   [cks, gd, runs, wos, gsleep].forEach((r) => check(r.error));
 
   const all = cks.data || [];
+  const sleepBy = Object.fromEntries((gsleep.data || []).map((r) => [r.date, r]));
+  const rd = (c) => readiness(c, c ? sleepBy[c.date]?.sleep_score ?? null : null);
   const todayCk = all.find((c) => c.date === today);
-  const prevCk = [...all].reverse().find((c) => c.date < today && readiness(c) != null);
+  const prevCk = [...all].reverse().find((c) => c.date < today && rd(c) != null);
   checkin = todayCk ? { ...todayCk } : { date: today };
   const done = !!todayCk && !editingCheckin;
-  const pToday = readiness(todayCk);
-  const pPrev = readiness(prevCk);
+  const pToday = rd(todayCk);
+  const pPrev = rd(prevCk);
   const g = gd.data || {};
 
   const heroDelta = pToday == null
@@ -269,18 +274,16 @@ async function viewHoy() {
     : `<span class="${readinessClass(pToday)}">${readinessText(pToday)}</span>` +
       (pPrev != null ? ` · ${deltaHtml(pToday, pPrev, { decimals: 0, suffix: prevCk.date === addDays(today, -1) ? "vs ayer" : "vs último" })}` : "");
 
-  // descanso: horas (las del check-in o, si no hay, las del reloj) y calidad 1-5
+  // descanso, todo del reloj: horas dormidas y puntuación de sueño de Garmin (0-100)
   const since = addDays(today, -(hoyRange - 1));
-  const watchHours = Object.fromEntries((gsleep.data || []).filter((r) => r.sleep_seconds).map((r) => [r.date, r.sleep_seconds / 3600]));
-  const byDate = Object.fromEntries(all.map((c) => [c.date, c]));
-  const restDates = [...new Set([...Object.keys(byDate), ...Object.keys(watchHours)])].filter((d) => d >= since).sort();
-  const hoursPts = restDates.map((d) => ({ date: d, v: byDate[d]?.sleep_hours ?? watchHours[d] })).filter((p) => p.v != null).map((p) => ({ ...p, v: Number(p.v) }));
-  const qualPts = restDates.map((d) => ({ date: d, v: byDate[d]?.sleep_quality })).filter((p) => p.v != null);
+  const nights = (gsleep.data || []).filter((r) => r.date >= since).sort((a, b) => a.date.localeCompare(b.date));
+  const hoursPts = nights.map((r) => ({ date: r.date, v: r.sleep_seconds / 3600 }));
+  const qualPts = nights.filter((r) => r.sleep_score != null).map((r) => ({ date: r.date, v: r.sleep_score }));
   const avg = (pts) => (pts.length ? pts.reduce((s, p) => s + p.v, 0) / pts.length : null);
   const rangeWord = { 7: "7 días", 30: "1 mes", 90: "3 meses", 365: "1 año" }[hoyRange];
   const rest = {
     hours: { pts: hoursPts, fmt: (v) => `${num(v)}<small>h</small>`, avg: avg(hoursPts), avgFmt: (v) => `${num(v)} h` },
-    qual: { pts: qualPts, fmt: (v) => `${v}<small>/5</small>`, avg: avg(qualPts), avgFmt: (v) => `${num(v)}/5` },
+    qual: { pts: qualPts, fmt: (v) => `${v}<small>/100</small>`, avg: avg(qualPts), avgFmt: (v) => num(v, 0) },
   };
   const miniTile = (id, label, r) => `
     <div class="mini">
@@ -297,7 +300,7 @@ async function viewHoy() {
     ${hero("h", "Preparación", pToday ?? "—", heroDelta)}
     <div class="mini-grid">
       ${miniTile("rh", "Horas de sueño", rest.hours)}
-      ${miniTile("rq", "Calidad del descanso", rest.qual)}
+      ${miniTile("rq", "Calidad del sueño", rest.qual)}
     </div>
     ${rangesHtml("h-ranges", [[7, "1S"], [30, "1M"], [90, "3M"], [365, "1A"]], hoyRange)}
 
@@ -328,7 +331,7 @@ async function viewHoy() {
     const value = $(`#${id}-value`), sub = $(`#${id}-sub`);
     const v0 = value.innerHTML, s0 = sub.innerHTML;
     lineChart($(`#${id}-chart`), r.pts, {
-      empty: "Haz check-ins para ver la evolución",
+      empty: "Duerme con el reloj para ver la evolución",
       onScrub: (i) => {
         if (i == null) { value.innerHTML = v0; sub.innerHTML = s0; return; }
         value.innerHTML = r.fmt(r.pts[i].v);
@@ -345,7 +348,6 @@ function renderCheckin(done, g) {
   if (done) {
     box.innerHTML = kv([
       ...CHECKIN_FIELDS.map((f) => [f.label.replace("Agujetas tren superior", "Agujetas arriba"), checkin[f.key] ? `${checkin[f.key]}/5` : "–"]),
-      ["Horas dormidas", checkin.sleep_hours ? `${num(checkin.sleep_hours)} h` : "–"],
       ["Notas", checkin.notes ? "✓" : "–"],
     ]) + (checkin.notes ? `<p class="note">📝 ${esc(checkin.notes)}</p>` : "");
     return;
@@ -358,11 +360,6 @@ function renderCheckin(done, g) {
           ${[1, 2, 3, 4, 5].map((n) => `<button data-n="${n}" class="c${goodness(f, n)} ${checkin[f.key] === n ? "sel" : ""}">${n}</button>`).join("")}
         </div>
       </div>`).join("")}
-    <div class="inline-field">
-      <label for="ck-sleep">Horas dormidas</label>
-      <input id="ck-sleep" type="number" step="0.25" min="0" max="16" inputmode="decimal" placeholder="7,5"
-        value="${checkin.sleep_hours ?? (g.sleep_seconds ? (g.sleep_seconds / 3600).toFixed(1) : "")}">
-    </div>
     <textarea id="ck-notes" placeholder="Notas (opcional)" style="margin-top:14px">${esc(checkin.notes || "")}</textarea>
     <button id="ck-save" class="btn primary full" style="margin-top:14px">Guardar check-in</button>`;
 
@@ -377,13 +374,11 @@ function renderCheckin(done, g) {
   $("#ck-save").addEventListener("click", async () => {
     const missing = CHECKIN_FIELDS.filter((f) => !checkin[f.key]).map((f) => f.label);
     if (missing.length) return toast("Falta: " + missing.join(", "));
-    const sleep = $("#ck-sleep").value.replace(",", ".");
     const { error } = await db.from("daily_checkin").upsert({
       date: localISO(),
-      energy: checkin.energy, stress: checkin.stress, sleep_quality: checkin.sleep_quality,
+      energy: checkin.energy, stress: checkin.stress,
       soreness_legs: checkin.soreness_legs, soreness_upper: checkin.soreness_upper,
       soreness: Math.max(checkin.soreness_legs, checkin.soreness_upper),
-      sleep_hours: sleep === "" ? null : Number(sleep),
       notes: $("#ck-notes").value.trim() || null,
     }, { onConflict: "date" });
     check(error);
