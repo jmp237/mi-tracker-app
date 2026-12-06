@@ -240,6 +240,144 @@ function readinessText(p) {
 }
 const readinessClass = (p) => (p >= 69 ? "up" : p >= 38 ? "warn" : "down");
 
+// ---------------------------------------------------------------------
+// Recomendación del día — preparando una maratón
+// Junta: recuperación (sueño, HRV, pulso en reposo, Body Battery, check-in),
+// carga reciente (km, sesiones duras, tirada larga) y agujetas por zona.
+// ---------------------------------------------------------------------
+const HARD_LABELS = new Set(["TEMPO", "LACTATE_THRESHOLD", "VO2MAX", "ANAEROBIC_CAPACITY", "SPEED"]);
+const isHardRun = (r) => HARD_LABELS.has(r.training_label) || (r.aerobic_te || 0) >= 3.8 || (r.anaerobic_te || 0) >= 2;
+const pc = (s) => fmtPace(Math.round(s));
+
+function recommendToday({ today, ck, g, runs, wos, daily }) {
+  const ago = (d) => Math.round((new Date(today + "T12:00") - new Date(d + "T12:00")) / 864e5);
+  const kmOf = (r) => (r.distance_m || 0) / 1000;
+  const dow = new Date(today + "T12:00").getDay(); // 0 domingo … 6 sábado
+  const monday = mondayOf(today);
+
+  // --- ritmos a partir de la predicción de maratón / media del reloj ---
+  const pred = daily.find((d) => d.race_marathon_s);
+  const mp = pred ? pred.race_marathon_s / 42.195 : null;            // ritmo maratón
+  const hmp = pred?.race_half_s ? pred.race_half_s / 21.0975 : null; // ritmo media ≈ umbral
+  const easy = mp ? `${pc(mp + 55)}–${pc(mp + 85)} /km` : "ritmo en el que puedas hablar";
+
+  // --- carga reciente ---
+  const past = runs.filter((r) => r.date < today);
+  const ranToday = runs.filter((r) => r.date === today);
+  const lastRun = past[0];
+  const lastHard = past.find(isHardRun);
+  const daysSinceHard = lastHard ? ago(lastHard.date) : 99;
+  const km = (a, b) => runs.filter((r) => ago(r.date) >= a && ago(r.date) <= b).reduce((s, r) => s + kmOf(r), 0);
+  const km7 = km(0, 6), kmBase = km(7, 27) / 3;
+  const longest28 = Math.max(0, ...runs.filter((r) => ago(r.date) <= 27).map(kmOf));
+  const longKm = Math.max(12, longest28 * 0.8);
+  const longThisWeek = runs.some((r) => r.date >= monday && kmOf(r) >= longKm);
+  const easyRuns = runs.filter((r) => ago(r.date) <= 27 && kmOf(r) < longKm).map(kmOf).sort((a, b) => a - b);
+  const easyKm = Math.min(12, Math.max(5, Math.round(easyRuns.length ? easyRuns[Math.floor(easyRuns.length / 2)] : 7)));
+  const caliToday = wos.some((w) => w.date === today);
+  const lastCali = wos.find((w) => w.date < today);
+  const daysSinceCali = lastCali ? ago(lastCali.date) : 99;
+  const yesterdayRun = lastRun && ago(lastRun.date) === 1 ? lastRun : null;
+  const yesterdayBig = yesterdayRun && (isHardRun(yesterdayRun) || kmOf(yesterdayRun) >= longKm);
+
+  // --- señales de recuperación: w 2 = alerta, 1 = ojo, -1 = bien ---
+  const sig = [];
+  const add = (w, t) => sig.push({ w, t });
+  const sh = g.sleep_seconds ? g.sleep_seconds / 3600 : null;
+  if (sh != null) sh < 6 ? add(2, `Solo ${num(sh)} h de sueño`) : sh < 7 ? add(1, `${num(sh)} h de sueño, algo corto`) : sh >= 7.5 && add(-1, `${num(sh)} h de sueño`);
+  if (g.sleep_score != null) g.sleep_score < 50 ? add(2, `Calidad de sueño baja (${g.sleep_score})`) : g.sleep_score < 65 ? add(1, `Calidad de sueño regular (${g.sleep_score})`) : g.sleep_score >= 80 && add(-1, `Buen sueño (${g.sleep_score})`);
+  const hs = String(g.hrv_status || "").toUpperCase();
+  if (hs === "LOW" || hs === "POOR") add(2, "HRV por debajo de lo normal");
+  else if (hs === "UNBALANCED") add(1, "HRV desequilibrado");
+  else if (hs === "BALANCED") add(-1, "HRV equilibrado");
+  const rhrs = daily.map((d) => d.resting_hr).filter(Boolean);
+  const rhrAvg = rhrs.length >= 5 ? rhrs.reduce((s, x) => s + x, 0) / rhrs.length : null;
+  if (g.resting_hr && rhrAvg) {
+    const d = g.resting_hr - rhrAvg;
+    d >= 5 ? add(2, `Pulso en reposo +${Math.round(d)} sobre tu media`) : d >= 3 && add(1, `Pulso en reposo algo alto (+${Math.round(d)})`);
+  }
+  if (g.body_battery_high != null) g.body_battery_high < 40 ? add(2, `Body Battery bajo (${g.body_battery_high})`) : g.body_battery_high < 60 ? add(1, `Body Battery a medias (${g.body_battery_high})`) : g.body_battery_high >= 80 && add(-1, `Body Battery alto (${g.body_battery_high})`);
+  if (ck?.energy) ck.energy <= 2 ? add(2, "Te notas con poca energía") : ck.energy >= 4 && add(-1, "Te notas con energía");
+  if (ck?.stress >= 4) add(1, "Día con mucho estrés");
+  if (kmBase > 10 && km7 > kmBase * 1.3) add(1, `Esta semana llevas ${num(km7, 0)} km, bastante más que tu media (${num(kmBase, 0)})`);
+  const fatigue = sig.filter((s) => s.w > 0).reduce((s, x) => s + x.w, 0);
+  const legs = ck?.soreness_legs || 0, upper = ck?.soreness_upper || 0;
+  if (legs >= 4) add(2, "Muchas agujetas en las piernas");
+  if (upper >= 4) add(1, "Muchas agujetas en el tren superior");
+
+  const state = fatigue >= 4 ? ["down", "Toca recuperar"] : fatigue >= 2 ? ["warn", "Recuperación justa"] : ["up", "Recuperado"];
+  const caliOk = upper <= 3 && daysSinceCali >= 2;
+  const cali = { title: "Calistenia", detail: "40–50 min · empuje, tirón y core", kind: "cali" };
+  let r;
+
+  if (ranToday.length) {
+    const k = ranToday.reduce((s, x) => s + kmOf(x), 0);
+    r = { title: "Hoy ya has corrido ✓", detail: `${num(k)} km hechos`, kind: "done",
+      alt: !caliToday && caliOk && fatigue < 3 ? "Si te apetece, calistenia de tren superior (30–40 min)." : "Ahora a recuperar: come bien, estira y duerme 8 h." };
+  } else if (fatigue >= 4 || ck?.energy === 1) {
+    r = { title: "Descanso", detail: "Paseo de 30 min y movilidad", kind: "rest",
+      alt: "Un día de descanso a tiempo te deja entrenar mejor el resto de la semana." };
+  } else if (legs >= 4) {
+    r = caliOk && fatigue < 3
+      ? { ...cali, detail: "Tren superior y core · sin pierna", alt: "Piernas cargadas: hoy nada de correr." }
+      : { title: "Descanso activo", detail: "Paseo, bici suave o movilidad 20–30 min", kind: "rest" };
+  } else if (caliToday) {
+    r = { title: "Calistenia hecha ✓", detail: "Ya has entrenado hoy", kind: "done",
+      alt: fatigue < 2 && legs <= 2 && !yesterdayBig ? `Si te apetece, 30 min muy suaves (${easy}).` : "Hoy toca recuperar." };
+  } else if ((dow === 6 || dow === 0) && !longThisWeek && fatigue <= 1 && legs <= 2 && !yesterdayBig) {
+    const target = longest28 ? Math.min(32, Math.max(12, Math.round(longest28 + (km7 > kmBase * 1.3 ? 0 : 1.5)))) : 12;
+    r = { title: "Tirada larga", detail: `${target} km a ${easy}`, kind: "long",
+      why: "Es fin de semana y aún no has hecho la tirada larga: es la sesión clave para la maratón. Ritmo cómodo de principio a fin.",
+      alt: dow === 6 ? "Si hoy no puedes, muévela a mañana." : "" };
+  } else if (yesterdayBig) {
+    r = caliOk
+      ? { ...cali, alt: `Ayer fue ${isHardRun(yesterdayRun) ? "un día duro" : "tirada larga"}: hoy, piernas en reposo o 30 min muy suaves.` }
+      : { title: "Rodaje de recuperación", detail: `30–40 min muy suave (${easy})`, kind: "easy",
+          alt: `Ayer fue ${isHardRun(yesterdayRun) ? "un día duro" : "tirada larga"}: hoy solo soltar piernas.` };
+  } else if (daysSinceHard >= 3 && fatigue <= 1 && legs <= 2 && !(dow === 5 && !longThisWeek)) {
+    const week = Math.floor(new Date(today + "T12:00") / (7 * 864e5));
+    r = week % 2 && mp
+      ? { title: "Ritmo maratón", detail: `2 km suave + 3 × 3 km a ${pc(mp)} /km (1 km suave entre medias) + 1 km`, kind: "hard",
+          why: "Hace días que no haces calidad: acostumbra a las piernas al ritmo de la carrera." }
+      : { title: "Series de umbral", detail: `2 km suave + 5 × 1 km${hmp ? ` a ${pc(hmp)} /km` : " a ritmo fuerte pero controlado"} (2 min trote) + 1 km`, kind: "hard",
+          why: "Hace días que no haces calidad: el umbral sube el ritmo que puedes aguantar en la maratón." };
+  } else if (caliOk && lastRun && ago(lastRun.date) <= 1) {
+    r = { ...cali, alt: `Opcional: 20–30 min suaves antes (${easy}).` };
+  } else {
+    r = { title: "Rodaje suave", detail: `${easyKm} km a ${easy}`, kind: "easy",
+      why: "La mayor parte de la preparación de una maratón son kilómetros suaves: construyen la base sin cansarte.",
+      alt: caliOk ? "Después, si te apetece, 20–30 min de calistenia de tren superior." : "" };
+  }
+
+  // consejo de intensidad: % del tiempo corriendo en Z1–Z2 en las últimas 4 semanas
+  const z = [0, 0, 0, 0, 0];
+  runs.filter((x) => ago(x.date) <= 27 && Array.isArray(x.hr_zones_s)).forEach((x) => x.hr_zones_s.forEach((s, i) => (z[i] += s || 0)));
+  const ztot = z.reduce((s, x) => s + x, 0);
+  const easyPct = ztot ? Math.round(((z[0] + z[1]) / ztot) * 100) : null;
+  const tip = easyPct != null && easyPct < 60 && (r.kind === "easy" || r.kind === "long")
+    ? `Último mes: solo el ${easyPct} % de tu tiempo corriendo fue suave (Z1–Z2). Para maratón lo ideal es ~80 %: frena aunque te cueste.` : "";
+
+  const missing = [];
+  if (!ck?.energy) missing.push("haz el check-in");
+  if (!g.sleep_seconds) missing.push("sincroniza el reloj");
+  return { ...r, state, sig: sig.sort((a, b) => b.w - a.w), tip, missing };
+}
+
+function recoHtml(r) {
+  const dot = (w) => (w >= 2 ? "down" : w === 1 ? "warn" : "up");
+  return `
+    <div class="reco">
+      <div class="reco-top"><span class="reco-label">Entreno de hoy · Maratón</span><span class="reco-state ${r.state[0]}">${r.state[1]}</span></div>
+      <div class="reco-title">${r.title}</div>
+      <div class="reco-detail">${r.detail}</div>
+      ${r.why ? `<p class="reco-why">${r.why}</p>` : ""}
+      ${r.alt ? `<p class="reco-alt">${r.alt}</p>` : ""}
+      ${r.tip ? `<p class="reco-tip">${r.tip}</p>` : ""}
+      ${r.sig.length ? `<div class="reco-sig">${r.sig.map((s) => `<span><i class="${dot(s.w)}"></i>${s.t}</span>`).join("")}</div>` : ""}
+      ${r.missing.length ? `<p class="reco-missing">Para afinarla: ${r.missing.join(" y ")}.</p>` : ""}
+    </div>`;
+}
+
 let hoyRange = 30;
 let editingCheckin = false;
 let checkin = {};
@@ -249,7 +387,7 @@ async function viewHoy() {
   const today = localISO();
   const monday = mondayOf(today);
 
-  const [cks, gd, runs, wos, eaten, gsleep, target] = await Promise.all([
+  const [cks, gd, runs, wos, eaten, gsleep, target, rRuns, rWos, rDaily] = await Promise.all([
     db.from("daily_checkin").select("*").gte("date", addDays(today, -400)).order("date"),
     db.from("garmin_daily").select("*").eq("date", today).maybeSingle(),
     db.from("garmin_activities").select("date,distance_m,duration_s,avg_hr").ilike("type", "%running%").gte("date", monday).order("start_time", { ascending: false }),
@@ -257,8 +395,12 @@ async function viewHoy() {
     db.from("meals").select("grams,food:foods(kcal_100g,protein_100g,carbs_100g,fat_100g)").eq("date", today),
     db.from("garmin_daily").select("date,sleep_seconds,sleep_score").gte("date", addDays(today, -400)).not("sleep_seconds", "is", null),
     dayTarget(today),
+    db.from("garmin_activities").select("date,distance_m,duration_s,aerobic_te,anaerobic_te,training_label,hr_zones_s")
+      .ilike("type", "%running%").gte("date", addDays(today, -35)).order("start_time", { ascending: false }),
+    db.from("workouts").select("date").gte("date", addDays(today, -21)).order("date", { ascending: false }),
+    db.from("garmin_daily").select("date,resting_hr,race_half_s,race_marathon_s").gte("date", addDays(today, -30)).order("date", { ascending: false }),
   ]);
-  [cks, gd, runs, wos, eaten, gsleep].forEach((r) => check(r.error));
+  [cks, gd, runs, wos, eaten, gsleep, rRuns, rWos, rDaily].forEach((r) => check(r.error));
   const ate = sumMacros((eaten.data || []).map((m) => macroOf(m.food, m.grams)));
   const left = target.target ? target.target - ate.kcal : null;
 
@@ -300,12 +442,10 @@ async function viewHoy() {
   const weekKm = (runs.data || []).reduce((s, r) => s + (r.distance_m || 0), 0) / 1000;
   const lastRun = (runs.data || [])[0];
 
+  const reco = recommendToday({ today, ck: todayCk, g, runs: rRuns.data || [], wos: rWos.data || [], daily: rDaily.data || [] });
+
   el.innerHTML = `
-    <div class="mini-grid top">
-      ${miniTile("rh", "Horas de sueño", rest.hours)}
-      ${miniTile("rq", "Calidad del sueño", rest.qual)}
-    </div>
-    ${rangesHtml("h-ranges", [[7, "1S"], [30, "1M"], [90, "3M"], [365, "1A"]], hoyRange)}
+    ${recoHtml(reco)}
 
     <h2 class="section-title">Comida hoy <button id="h-food" class="btn link">Ver todo ›</button></h2>
     <div class="food-sum" id="h-food-sum">
@@ -314,6 +454,13 @@ async function viewHoy() {
         : left >= 0 ? `<span class="up">Te quedan ${fmtKcal(left)} kcal</span>` : `<span class="down">Te pasas ${fmtKcal(-left)} kcal</span>`}</div>
       ${macroBars(ate, target)}
     </div>
+
+    <h2 class="section-title">Descanso</h2>
+    <div class="mini-grid">
+      ${miniTile("rh", "Horas de sueño", rest.hours)}
+      ${miniTile("rq", "Calidad del sueño", rest.qual)}
+    </div>
+    ${rangesHtml("h-ranges", [[7, "1S"], [30, "1M"], [90, "3M"], [365, "1A"]], hoyRange)}
 
     <h2 class="section-title">Check-in ${done ? `<button id="ck-edit" class="btn link">Editar</button>` : ""}</h2>
     <div id="ck"></div>

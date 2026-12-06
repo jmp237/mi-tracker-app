@@ -210,6 +210,22 @@ input[type="checkbox"] { width: 22px; height: 22px; -webkit-appearance: checkbox
 .mini-grid.top .mini-value small { font-size: 18px; }
 .mini-grid.top .chart.mini-chart { height: 80px; }
 
+/* ---------- Hoy: recomendación de entreno ---------- */
+.reco { padding: 14px 0 18px; border-bottom: 1px solid var(--divider); }
+.reco-top { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.reco-label { font-size: 15px; color: var(--muted); font-weight: 500; }
+.reco-state { font-size: 12px; font-weight: 700; padding: 4px 10px; border-radius: 999px; background: var(--field); white-space: nowrap; }
+.reco-state.up { color: var(--up); } .reco-state.warn { color: var(--warn); } .reco-state.down { color: var(--down); }
+.reco-title { font-size: 36px; font-weight: 700; letter-spacing: -0.04em; line-height: 1.1; margin-top: 6px; }
+.reco-detail { font-size: 17px; font-weight: 600; margin-top: 6px; line-height: 1.35; }
+.reco-why, .reco-alt, .reco-tip, .reco-missing { font-size: 14px; line-height: 1.45; margin-top: 10px; color: var(--muted); }
+.reco-alt { color: var(--text); }
+.reco-tip { color: var(--warn); }
+.reco-sig { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 14px; }
+.reco-sig span { font-size: 12px; background: var(--field); border-radius: 999px; padding: 5px 10px; color: var(--text); }
+.reco-sig i { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 6px; vertical-align: 1px; }
+.reco-sig i.up { background: var(--up); } .reco-sig i.warn { background: var(--warn); } .reco-sig i.down { background: var(--down); }
+
 /* ---------- Calistenia: recuadros de ejercicios ---------- */
 .tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 4px; }
 .tile {
