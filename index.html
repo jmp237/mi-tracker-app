@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Mi Tracker</title>
-  <meta name="theme-color" content="#0f1115">
+  <meta name="theme-color" content="#0b0c10">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -12,12 +12,26 @@
   <link rel="apple-touch-icon" href="icons/icon-180.png">
   <link rel="icon" href="icons/icon-192.png">
   <link rel="manifest" href="manifest.webmanifest">
-  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="style.css?v=2">
 </head>
 <body>
+  <!-- Iconos (línea fina, heredan el color del texto) -->
+  <svg width="0" height="0" style="position:absolute">
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M4.6 4.6l1.4 1.4M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4L6 18M18 6l1.4-1.4"/></symbol>
+    <symbol id="i-dumbbell" viewBox="0 0 24 24"><path d="M6.5 6.5v11M17.5 6.5v11M3.5 9v6M20.5 9v6M6.5 12h11"/></symbol>
+    <symbol id="i-run" viewBox="0 0 24 24"><path d="M3 12h4l3-8 4 16 3-8h4"/></symbol>
+    <symbol id="i-trend" viewBox="0 0 24 24"><path d="M3 17l6-6 4 4 8-8"/><path d="M15 7h6v6"/></symbol>
+    <symbol id="i-logout" viewBox="0 0 24 24"><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3"/><path d="M10 17l-5-5 5-5M5 12h11"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2L4 14h7l-1 8 9-12h-7z"/></symbol>
+  </svg>
+
   <!-- Pantalla de login -->
   <section id="login" class="screen hidden">
     <div class="login-box">
+      <div class="login-logo"><svg class="i"><use href="#i-bolt"/></svg></div>
       <h1>Mi Tracker</h1>
       <p class="muted">Calistenia · Running · Dieta</p>
       <form id="login-form">
@@ -32,8 +46,11 @@
   <!-- App principal -->
   <section id="main" class="hidden">
     <header class="topbar">
-      <h2 id="view-title">Hoy</h2>
-      <button id="logout" class="btn ghost small" title="Cerrar sesión">Salir</button>
+      <div>
+        <div class="date" id="today-label"></div>
+        <h2 id="view-title">Hoy</h2>
+      </div>
+      <button id="logout" class="icon-btn" title="Cerrar sesión" aria-label="Cerrar sesión"><svg class="i"><use href="#i-logout"/></svg></button>
     </header>
 
     <main id="content">
@@ -44,15 +61,15 @@
     </main>
 
     <nav class="tabbar">
-      <button data-view="hoy" class="active"><span class="ico">☀️</span>Hoy</button>
-      <button data-view="entrenar"><span class="ico">💪</span>Entrenar</button>
-      <button data-view="carreras"><span class="ico">🏃</span>Carreras</button>
-      <button data-view="progreso"><span class="ico">📈</span>Progreso</button>
+      <button data-view="hoy" class="active"><svg class="i"><use href="#i-sun"/></svg>Hoy</button>
+      <button data-view="entrenar"><svg class="i"><use href="#i-dumbbell"/></svg>Entrenar</button>
+      <button data-view="carreras"><svg class="i"><use href="#i-run"/></svg>Carreras</button>
+      <button data-view="progreso"><svg class="i"><use href="#i-trend"/></svg>Progreso</button>
     </nav>
   </section>
 
   <div id="toast" class="toast hidden"></div>
 
-  <script type="module" src="app.js"></script>
+  <script type="module" src="app.js?v=2"></script>
 </body>
 </html>

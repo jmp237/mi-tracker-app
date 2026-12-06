@@ -9,6 +9,8 @@ const db = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY);
 // Utilidades
 // =====================================================================
 const $ = (sel, root = document) => root.querySelector(sel);
+const icon = (name) => `<svg class="i"><use href="#i-${name}"/></svg>`;
+const cardTitle = (title, extra = "") => `<div class="card-title"><h3>${title}</h3>${extra}</div>`;
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
 function localISO(d = new Date()) {
@@ -81,6 +83,7 @@ function baseOptions(yTitle) {
 async function showApp(session) {
   $("#login").classList.toggle("hidden", !!session);
   $("#main").classList.toggle("hidden", !session);
+  $("#today-label").textContent = new Date().toLocaleDateString("es-ES", { weekday: "long", day: "numeric", month: "long" });
   if (session) await openView(currentView);
 }
 
@@ -154,19 +157,38 @@ function exerciseOptions(selected = "") {
 // VISTA: HOY
 // =====================================================================
 const CHECKIN_FIELDS = [
-  { key: "energy", label: "Energía", lo: "agotado", hi: "a tope" },
-  { key: "soreness", label: "Agujetas / dolor", lo: "nada", hi: "muchas" },
-  { key: "stress", label: "Estrés", lo: "tranquilo", hi: "mucho" },
-  { key: "sleep_quality", label: "Cómo has dormido", lo: "fatal", hi: "genial" },
+  { key: "energy", label: "Energía", lo: "agotado", hi: "a tope", positive: true },
+  { key: "soreness", label: "Agujetas", lo: "nada", hi: "muchas", positive: false },
+  { key: "stress", label: "Estrés", lo: "tranquilo", hi: "mucho", positive: false },
+  { key: "sleep_quality", label: "Sueño", lo: "fatal", hi: "genial", positive: true },
 ];
 let checkin = {};
+let editingCheckin = false;
+
+// 1..5 → clase de color (c1 rojo … c5 verde) según si "más" es bueno o malo
+const goodness = (f, n) => (f.positive ? n : 6 - n);
+const colorOf = (score) => (score >= 15 ? "var(--good)" : score >= 10 ? "var(--ok)" : "var(--bad)");
 
 function readiness(c) {
   if (!c.energy || !c.soreness || !c.stress || !c.sleep_quality) return null;
   const score = c.energy + (6 - c.soreness) + (6 - c.stress) + c.sleep_quality; // 4..20
-  if (score >= 15) return { txt: "Buen día para apretar 💥", score };
-  if (score >= 10) return { txt: "Entreno normal 👍", score };
-  return { txt: "Mejor un día suave o descanso 🧘", score };
+  if (score >= 15) return { title: "Día para apretar", txt: "Estás fresco: buen momento para series duras o un rodaje con calidad.", score };
+  if (score >= 10) return { title: "Entreno normal", txt: "Entrena según lo previsto, sin buscar récords.", score };
+  return { title: "Día suave", txt: "Prioriza recuperar: movilidad, rodaje muy suave o descanso.", score };
+}
+
+function ringHtml(r) {
+  const R = 44, C = 2 * Math.PI * R;
+  const pct = r ? (r.score - 4) / 16 : 0;
+  return `
+    <div class="ring">
+      <svg viewBox="0 0 104 104">
+        <circle class="track" cx="52" cy="52" r="${R}" fill="none" stroke-width="10"/>
+        <circle class="val" cx="52" cy="52" r="${R}" fill="none" stroke-width="10"
+          stroke="${r ? colorOf(r.score) : "transparent"}" stroke-dasharray="${C}" stroke-dashoffset="${C * (1 - pct)}"/>
+      </svg>
+      <div class="center"><div><b>${r ? Math.round(pct * 100) : "–"}</b><br><span>${r ? "preparación" : "sin datos"}</span></div></div>
+    </div>`;
 }
 
 async function viewHoy() {
@@ -183,56 +205,80 @@ async function viewHoy() {
   [ck, gd, runs, wos].forEach((r) => check(r.error));
 
   checkin = ck.data ? { ...ck.data } : { date: today };
+  const done = !!ck.data && !editingCheckin;
   const g = gd.data || {};
   const weekKm = (runs.data || []).reduce((s, r) => s + (r.distance_m || 0), 0) / 1000;
   const lastRun = (runs.data || [])[0];
   const r = readiness(checkin);
 
+  const checkinForm = `
+    ${CHECKIN_FIELDS.map((f) => `
+      <div class="scale-row">
+        <div class="label"><b>${f.label}</b><span>1 ${f.lo} · 5 ${f.hi}</span></div>
+        <div class="scale" data-key="${f.key}">
+          ${[1, 2, 3, 4, 5].map((n) => `<button data-n="${n}" class="c${goodness(f, n)} ${checkin[f.key] === n ? "sel" : ""}">${n}</button>`).join("")}
+        </div>
+      </div>`).join("")}
+    <div class="inline-field">
+      <label for="ck-sleep">Horas dormidas</label>
+      <input id="ck-sleep" type="number" step="0.25" min="0" max="16" inputmode="decimal" placeholder="7.5"
+        value="${checkin.sleep_hours ?? (g.sleep_seconds ? (g.sleep_seconds / 3600).toFixed(1) : "")}">
+    </div>
+    <textarea id="ck-notes" placeholder="¿Algo que destacar? (opcional)">${esc(checkin.notes || "")}</textarea>
+    <button id="ck-save" class="btn primary full" style="margin-top:12px">Guardar check-in</button>`;
+
+  const checkinSummary = `
+    <div class="chips">
+      ${CHECKIN_FIELDS.map((f) => `<span class="chip">${f.label}<b>${checkin[f.key] ?? "–"}</b></span>`).join("")}
+      ${checkin.sleep_hours ? `<span class="chip">Dormido<b>${checkin.sleep_hours} h</b></span>` : ""}
+    </div>
+    ${checkin.notes ? `<p class="muted" style="margin-top:10px;font-size:14px">📝 ${esc(checkin.notes)}</p>` : ""}`;
+
   el.innerHTML = `
     <div class="card">
-      <h3>Check-in de hoy</h3>
-      ${CHECKIN_FIELDS.map((f) => `
-        <div class="scale-row">
-          <div class="label"><span>${f.label}</span><span class="muted">1 ${f.lo} · 5 ${f.hi}</span></div>
-          <div class="scale" data-key="${f.key}">
-            ${[1, 2, 3, 4, 5].map((n) => `<button data-n="${n}" class="${checkin[f.key] === n ? "sel" : ""}">${n}</button>`).join("")}
-          </div>
-        </div>`).join("")}
-      <div class="grid-2" style="margin-bottom:10px">
-        <label class="muted" style="align-self:center">Horas dormidas</label>
-        <input id="ck-sleep" type="number" step="0.25" min="0" max="16" inputmode="decimal"
-          value="${checkin.sleep_hours ?? (g.sleep_seconds ? (g.sleep_seconds / 3600).toFixed(2) : "")}">
+      <div class="ready">
+        ${ringHtml(r)}
+        <div>
+          <h4>${r ? r.title : "¿Cómo estás hoy?"}</h4>
+          <p>${r ? r.txt : "Rellena el check-in (15 segundos) y te digo si toca apretar o recuperar."}</p>
+        </div>
       </div>
-      <textarea id="ck-notes" placeholder="Notas (opcional)">${esc(checkin.notes || "")}</textarea>
-      <button id="ck-save" class="btn primary full" style="margin-top:10px">${ck.data ? "Actualizar" : "Guardar"} check-in</button>
-      ${r ? `<p style="margin:12px 0 0;text-align:center"><b>${r.txt}</b> <span class="muted">(${r.score}/20)</span></p>` : ""}
     </div>
 
     <div class="card">
-      <h3>Anoche (Garmin)</h3>
+      ${cardTitle("Check-in", done ? `<button id="ck-edit" class="btn ghost small">Editar</button>` : "")}
+      ${done ? checkinSummary : checkinForm}
+    </div>
+
+    <div class="card">
+      ${cardTitle("Anoche", `<span class="pill">Garmin</span>`)}
       ${g.sleep_seconds ? `
         <div class="stats">
-          <div class="stat"><div class="v">${hm(g.sleep_seconds)}</div><div class="l">Sueño</div></div>
+          <div class="stat"><div class="v">${(g.sleep_seconds / 3600).toFixed(1)}<small>h</small></div><div class="l">Sueño</div></div>
           <div class="stat"><div class="v">${g.sleep_score ?? "–"}</div><div class="l">Puntuación</div></div>
-          <div class="stat"><div class="v">${g.hrv_last_night ?? "–"}</div><div class="l">HRV (ms)</div></div>
-          <div class="stat"><div class="v">${g.resting_hr ?? "–"}</div><div class="l">Pulso reposo</div></div>
+          <div class="stat"><div class="v">${g.hrv_last_night ?? "–"}<small>ms</small></div><div class="l">HRV</div></div>
+          <div class="stat"><div class="v">${g.resting_hr ?? "–"}<small>ppm</small></div><div class="l">Pulso reposo</div></div>
           <div class="stat"><div class="v">${g.body_battery_high ?? "–"}</div><div class="l">Body Battery</div></div>
-          <div class="stat"><div class="v">${hm(g.deep_sleep_seconds)}</div><div class="l">Profundo</div></div>
-        </div>` : `<p class="empty">Sin datos de sueño todavía. Se actualizan cada mañana a las 7:30 (si dormiste con el reloj).</p>`}
+          <div class="stat"><div class="v">${g.deep_sleep_seconds ? (g.deep_sleep_seconds / 3600).toFixed(1) : "–"}<small>h</small></div><div class="l">Profundo</div></div>
+        </div>`
+        : `<div class="empty"><span class="big">🌙</span>Duerme con el reloj y mañana a las 7:30 verás aquí tu sueño, HRV y pulso en reposo.</div>`}
     </div>
 
     <div class="card">
-      <h3>Esta semana</h3>
+      ${cardTitle("Esta semana")}
       <div class="stats">
-        <div class="stat"><div class="v">${weekKm.toFixed(1)}</div><div class="l">km corridos</div></div>
+        <div class="stat"><div class="v">${weekKm.toFixed(1)}<small>km</small></div><div class="l">corridos</div></div>
         <div class="stat"><div class="v">${(runs.data || []).length}</div><div class="l">carreras</div></div>
         <div class="stat"><div class="v">${(wos.data || []).length}</div><div class="l">calistenia</div></div>
       </div>
       ${lastRun ? `<div class="row" style="margin-top:10px">
-        <div><div class="t">Última carrera</div><div class="s">${niceDate(lastRun.date)}</div></div>
+        <div class="badge">${icon("run")}</div>
+        <div class="main"><div class="t">Última carrera</div><div class="s">${niceDate(lastRun.date)}</div></div>
         <div class="r"><div class="t">${(lastRun.distance_m / 1000).toFixed(2)} km</div><div class="s">${pace(lastRun.duration_s, lastRun.distance_m)} /km · ${lastRun.avg_hr ?? "–"} ppm</div></div>
       </div>` : ""}
     </div>`;
+
+  $("#ck-edit")?.addEventListener("click", () => { editingCheckin = true; viewHoy(); });
 
   el.querySelectorAll(".scale").forEach((sc) =>
     sc.addEventListener("click", (e) => {
@@ -242,17 +288,20 @@ async function viewHoy() {
       sc.querySelectorAll("button").forEach((x) => x.classList.toggle("sel", x === b));
     })
   );
-  $("#ck-save").addEventListener("click", async () => {
+  $("#ck-save")?.addEventListener("click", async () => {
+    const missing = CHECKIN_FIELDS.filter((f) => !checkin[f.key]).map((f) => f.label);
+    if (missing.length) return toast("Falta: " + missing.join(", "));
     const sleep = $("#ck-sleep").value;
     const row = {
       date: today,
-      energy: checkin.energy ?? null, soreness: checkin.soreness ?? null,
-      stress: checkin.stress ?? null, sleep_quality: checkin.sleep_quality ?? null,
+      energy: checkin.energy, soreness: checkin.soreness,
+      stress: checkin.stress, sleep_quality: checkin.sleep_quality,
       sleep_hours: sleep === "" ? null : Number(sleep),
       notes: $("#ck-notes").value.trim() || null,
     };
     const { error } = await db.from("daily_checkin").upsert(row, { onConflict: "date" });
     check(error);
+    editingCheckin = false;
     toast("Check-in guardado ✓");
     viewHoy();
   });
@@ -277,7 +326,7 @@ function setRowsHtml(block, bi) {
         <input type="number" inputmode="numeric" min="0" data-b="${bi}" data-s="${si}" data-f="${iso ? "seconds" : "reps"}" value="${esc(iso ? s.seconds : s.reps)}">
         <input type="number" inputmode="decimal" step="0.5" data-b="${bi}" data-s="${si}" data-f="kg" value="${esc(s.kg)}" placeholder="0">
         <input type="number" inputmode="numeric" min="1" max="10" data-b="${bi}" data-s="${si}" data-f="rpe" value="${esc(s.rpe)}">
-        <button class="btn ghost small" data-act="del-set" data-b="${bi}" data-s="${si}">✕</button>
+        <button class="x" data-act="del-set" data-b="${bi}" data-s="${si}" aria-label="Borrar serie">✕</button>
       </div>`).join("")}`;
 }
 
@@ -295,36 +344,39 @@ async function viewEntrenar() {
 
   el.innerHTML = `
     <div class="card" id="draft-card">
-      <h3>Nuevo entreno</h3>
-      <input type="date" id="wo-date" value="${draft.date}">
-      <div id="blocks" style="display:grid;gap:10px;margin:12px 0"></div>
-      <select id="add-ex"><option value="">➕ Añadir ejercicio…</option>${exerciseOptions()}</select>
-      <div class="grid-2" style="margin-top:12px">
-        <select id="wo-rpe">
-          <option value="">Esfuerzo sesión (RPE)</option>
-          ${[...Array(10)].map((_, i) => `<option value="${i + 1}" ${String(draft.rpe) === String(i + 1) ? "selected" : ""}>RPE ${i + 1}</option>`).join("")}
-        </select>
-        <button id="wo-reset" class="btn danger">Descartar</button>
+      ${cardTitle("Nuevo entreno", `<button id="wo-reset" class="btn ghost small">Descartar</button>`)}
+      <div class="stack">
+        <input type="date" id="wo-date" value="${draft.date}">
+        <div id="blocks" class="stack"></div>
+        <select id="add-ex" class="btn dashed" style="text-align:center"><option value="">＋ Añadir ejercicio</option>${exerciseOptions()}</select>
+        <div id="wo-finish" class="stack ${draft.blocks.length ? "" : "hidden"}">
+          <select id="wo-rpe">
+            <option value="">Esfuerzo de la sesión (RPE 1-10)</option>
+            ${[...Array(10)].map((_, i) => `<option value="${i + 1}" ${String(draft.rpe) === String(i + 1) ? "selected" : ""}>RPE ${i + 1}</option>`).join("")}
+          </select>
+          <textarea id="wo-notes" placeholder="Notas (opcional)">${esc(draft.notes)}</textarea>
+          <button id="wo-save" class="btn primary full">Guardar entreno</button>
+        </div>
       </div>
-      <textarea id="wo-notes" placeholder="Notas (opcional)" style="margin-top:8px">${esc(draft.notes)}</textarea>
-      <button id="wo-save" class="btn primary full" style="margin-top:10px">Guardar entreno</button>
     </div>
 
     <div class="card">
-      <h3>Historial</h3>
+      ${cardTitle("Historial", (history || []).length ? `<span class="pill">últimos ${history.length}</span>` : "")}
       <div class="list">
-        ${(history || []).length ? history.map(workoutRowHtml).join("") : `<p class="empty">Aún no has registrado entrenos.</p>`}
+        ${(history || []).length ? history.map(workoutRowHtml).join("") : `<div class="empty"><span class="big">💪</span>Tus entrenos de calistenia aparecerán aquí.</div>`}
       </div>
     </div>
 
     <div class="card">
-      <h3>Crear ejercicio nuevo</h3>
-      <input id="nx-name" placeholder="Nombre (p. ej. Flexiones con palmada)">
-      <div class="grid-2" style="margin-top:8px">
-        <select id="nx-family">${FAMILY_ORDER.map((f) => `<option>${f}</option>`).join("")}</select>
-        <label class="row" style="padding:8px 12px"><span>Isométrico</span><input id="nx-iso" type="checkbox" style="width:auto"></label>
+      ${cardTitle("Crear ejercicio")}
+      <div class="stack">
+        <input id="nx-name" placeholder="Nombre (p. ej. Flexiones con palmada)">
+        <div class="grid-2">
+          <select id="nx-family">${FAMILY_ORDER.map((f) => `<option value="${f}">${f[0].toUpperCase() + f.slice(1)}</option>`).join("")}</select>
+          <label class="row" style="padding:0 14px"><span class="s">Isométrico</span><input id="nx-iso" type="checkbox"></label>
+        </div>
+        <button id="nx-save" class="btn full">Crear ejercicio</button>
       </div>
-      <button id="nx-save" class="btn full" style="margin-top:8px">Crear ejercicio</button>
     </div>`;
 
   renderBlocks();
@@ -362,12 +414,14 @@ function renderBlocks() {
   wrap.innerHTML = draft.blocks.length
     ? draft.blocks.map((b, bi) => `
       <div class="exercise-block">
-        <div class="head"><b>${esc(exById(b.exercise_id)?.name || "¿?")}</b>
+        <div class="head"><b>${esc(exById(b.exercise_id)?.name || "¿?")}<span class="fam">${esc(exById(b.exercise_id)?.family || "")}</span></b>
           <button class="btn ghost small" data-act="del-block" data-b="${bi}">Quitar</button></div>
         ${setRowsHtml(b, bi)}
-        <button class="btn small" data-act="add-set" data-b="${bi}">+ Serie</button>
+        <button class="btn small" data-act="add-set" data-b="${bi}">＋ Serie</button>
       </div>`).join("")
-    : `<p class="empty">Añade el primer ejercicio 👇</p>`;
+    : `<div class="empty"><span class="big">🏋️</span>Empieza añadiendo un ejercicio.<br>Se guarda solo mientras entrenas.</div>`;
+  $("#wo-finish")?.classList.toggle("hidden", !draft.blocks.length);
+  $("#wo-reset")?.classList.toggle("hidden", !draft.blocks.length);
 
   wrap.oninput = (e) => {
     const i = e.target.dataset;
@@ -404,12 +458,13 @@ function workoutRowHtml(w) {
   });
   return `
     <div class="row" style="align-items:flex-start">
-      <div>
-        <div class="t">${niceDate(w.date)}${w.rpe ? ` <span class="muted">· RPE ${w.rpe}</span>` : ""}</div>
-        <div class="s">${lines.join("<br>") || "Sin series"}</div>
+      <div class="badge">${icon("dumbbell")}</div>
+      <div class="main">
+        <div class="t" style="text-transform:capitalize">${niceDate(w.date)}${w.rpe ? ` <span class="muted" style="font-weight:500">· RPE ${w.rpe}</span>` : ""}</div>
+        <div class="s" style="margin-top:2px">${lines.join("<br>") || "Sin series"}</div>
         ${w.notes ? `<div class="s" style="margin-top:4px">📝 ${esc(w.notes)}</div>` : ""}
       </div>
-      <button class="btn ghost small" data-del-wo="${w.id}">🗑</button>
+      <button class="icon-btn" style="background:none" data-del-wo="${w.id}" aria-label="Borrar entreno">${icon("trash")}</button>
     </div>`;
 }
 
@@ -490,27 +545,29 @@ async function viewCarreras() {
 
   el.innerHTML = `
     <div class="card">
-      <h3>Últimos 30 días</h3>
-      <div class="stats">
-        <div class="stat"><div class="v">${(km30 / 1000).toFixed(0)}</div><div class="l">km</div></div>
+      ${cardTitle("Últimos 30 días")}
+      <div class="hero-num">${(km30 / 1000).toFixed(0)}<small>km</small></div>
+      <div class="stats" style="margin-top:14px">
         <div class="stat"><div class="v">${last30.length}</div><div class="l">carreras</div></div>
-        <div class="stat"><div class="v">${pace(sec30, km30)}</div><div class="l">ritmo medio</div></div>
+        <div class="stat"><div class="v">${pace(sec30, km30)}</div><div class="l">ritmo medio /km</div></div>
+        <div class="stat"><div class="v">${hm(sec30).replace(" ", "")}</div><div class="l">en total</div></div>
       </div>
     </div>
     <div class="card">
-      <h3>Km por semana</h3>
+      ${cardTitle("Km por semana", `<span class="pill">12 semanas</span>`)}
       <div class="chart-box"><canvas id="ch-weekly"></canvas></div>
     </div>
     <div class="card">
-      <h3>Carreras recientes</h3>
+      ${cardTitle("Carreras recientes")}
       <div class="list">
         ${runs.slice(0, 25).map((r) => `
           <div class="row">
-            <div><div class="t">${(r.distance_m / 1000).toFixed(2)} km</div>
-              <div class="s">${niceDate(r.date)} · ${hm(r.duration_s)}</div></div>
-            <div class="r"><div class="t">${pace(r.duration_s, r.distance_m)} /km</div>
+            <div class="badge">${icon("run")}</div>
+            <div class="main"><div class="t">${(r.distance_m / 1000).toFixed(2)} km</div>
+              <div class="s" style="text-transform:capitalize">${niceDate(r.date)} · ${hm(r.duration_s)}</div></div>
+            <div class="r"><div class="t">${pace(r.duration_s, r.distance_m)}<span class="s"> /km</span></div>
               <div class="s">${r.avg_hr ?? "–"} ppm${r.aerobic_te ? ` · TE ${Number(r.aerobic_te).toFixed(1)}` : ""}</div></div>
-          </div>`).join("") || `<p class="empty">Sin carreras todavía.</p>`}
+          </div>`).join("") || `<div class="empty">Sin carreras todavía.</div>`}
       </div>
     </div>`;
 
@@ -537,7 +594,7 @@ async function viewProgreso() {
   const options = exercises.filter((e) => ids.includes(e.id));
 
   if (!options.length) {
-    el.innerHTML = `<div class="card"><p class="empty">Cuando registres entrenos de calistenia aquí verás cómo progresas en cada ejercicio.</p></div>`;
+    el.innerHTML = `<div class="card"><div class="empty"><span class="big">📈</span>Cuando registres entrenos de calistenia, aquí verás cómo mejoras en cada ejercicio: récords, lastre y evolución.</div></div>`;
     return;
   }
   if (!options.some((e) => e.id === progressExercise)) progressExercise = options[0].id;
@@ -548,7 +605,7 @@ async function viewProgreso() {
       <div class="stats" id="pg-stats" style="margin-top:12px"></div>
     </div>
     <div class="card">
-      <h3 id="pg-title">Mejor serie por sesión</h3>
+      <div class="card-title"><h3 id="pg-title">Mejor serie por sesión</h3></div>
       <div class="chart-box"><canvas id="ch-progress"></canvas></div>
     </div>`;
   $("#pg-ex").addEventListener("change", (e) => { progressExercise = Number(e.target.value); drawProgress(); });
