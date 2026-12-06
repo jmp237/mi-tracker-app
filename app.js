@@ -805,7 +805,7 @@ async function renderRunDetail(id) {
       ["Tiempo", fmtTime(r.duration_s)],
       ["Pulso medio", r.avg_hr ? `${r.avg_hr} ppm` : "–"],
       ["Pulso máx.", r.max_hr ? `${r.max_hr} ppm` : "–"],
-      ["Cadencia", r.avg_cadence ? `${num(r.avg_cadence, 0)} pasos/min` : "–"],
+      ["Cadencia", r.avg_cadence ? `${num(r.avg_cadence, 0)} p/min` : "–"],
       ["Zancada", r.stride_cm ? `${num(r.stride_cm / 100, 2)} m` : "–"],
       ["Potencia", r.avg_power ? `${r.avg_power} W` : "–"],
       ["Desnivel +", r.elevation_gain_m ? `${num(r.elevation_gain_m, 0)} m` : "–"],
@@ -832,7 +832,7 @@ async function renderRunDetail(id) {
         const diff = lp - pace;
         return row({
           t: l.d >= 950 && l.d <= 1050 ? `Km ${i + 1}` : `${num(l.d / 1000, 2)} km`,
-          s: `${l.hr ? `${l.hr} ppm` : ""}${l.cad ? ` · ${l.cad} pasos/min` : ""}${l.up ? ` · +${num(l.up, 0)} m` : ""}`,
+          s: `${l.hr ? `${l.hr} ppm` : ""}${l.cad ? ` · ${l.cad} p/min` : ""}${l.up ? ` · +${num(l.up, 0)} m` : ""}`,
           rt: `${fmtPace(lp)} /km`, rClass: Math.abs(diff) < 3 ? "" : diff < 0 ? "up" : "down",
           rs: fmtTime(l.t),
         });
