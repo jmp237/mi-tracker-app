@@ -1403,7 +1403,8 @@ async function searchOFF(text) {
 function showPortion(food) {
   const box = $("#sh-results");
   const chips = [];
-  if (food.serving_g) chips.push([food.serving_g, `${food.serving_name || "1 ración"} · ${num(food.serving_g, 0)} g`]);
+  const sName = food.serving_name && !/^[\d.,\s]+(g|ml)$/i.test(food.serving_name.trim()) ? food.serving_name : "1 ración";
+  if (food.serving_g) chips.push([food.serving_g, `${sName} · ${num(food.serving_g, 0)} g`]);
   if (food.serving_g) chips.push([food.serving_g * 2, `×2 · ${num(food.serving_g * 2, 0)} g`]);
   chips.push([100, "100 g"]);
   const start = food.serving_g || 100;
@@ -1484,6 +1485,8 @@ let prevView = "hoy";
 const GOALS = [["perder grasa", -400, "Perder grasa (−400 kcal)"], ["mantener", 0, "Mantener"], ["ganar músculo", 250, "Ganar músculo (+250 kcal)"]];
 const ACTIVITY = [[1.2, "Sentado casi todo el día"], [1.375, "De pie a ratos / camino algo"], [1.5, "Bastante activo (trabajo de pie)"], [1.7, "Trabajo físico"]];
 
+const closestFactor = (f) => ACTIVITY.reduce((best, [v]) => (Math.abs(v - (f || 1.375)) < Math.abs(best - (f || 1.375)) ? v : best), ACTIVITY[0][0]);
+
 function openProfile() {
   if (currentView !== "perfil") prevView = currentView;
   history.pushState({ detail: true }, "");
@@ -1523,7 +1526,7 @@ async function viewPerfil() {
       <label class="fld">Sexo
         <select id="pf-sex"><option value="">—</option><option value="h" ${p.sex === "h" ? "selected" : ""}>Hombre</option><option value="m" ${p.sex === "m" ? "selected" : ""}>Mujer</option></select></label>
       <label class="fld">Actividad fuera del entreno
-        <select id="pf-act">${ACTIVITY.map(([v, l]) => `<option value="${v}" ${Number(p.activity_factor || 1.375) === v ? "selected" : ""}>${l}</option>`).join("")}</select></label>
+        <select id="pf-act">${ACTIVITY.map(([v, l]) => `<option value="${v}" ${closestFactor(p.activity_factor) === v ? "selected" : ""}>${l}</option>`).join("")}</select></label>
       <label class="fld">Objetivo
         <select id="pf-goal">${GOALS.map(([g, , l]) => `<option value="${g}" ${(p.goal || "mantener") === g ? "selected" : ""}>${l}</option>`).join("")}</select></label>
       <label class="fld">Proteína (g por kg de peso)
