@@ -259,7 +259,7 @@ function recommendToday({ today, ck, g, runs, wos, daily }) {
   const pred = daily.find((d) => d.race_marathon_s);
   const mp = pred ? pred.race_marathon_s / 42.195 : null;            // ritmo maratón
   const hmp = pred?.race_half_s ? pred.race_half_s / 21.0975 : null; // ritmo media ≈ umbral
-  const easy = mp ? `${pc(mp + 55)}–${pc(mp + 85)} /km` : "ritmo en el que puedas hablar";
+  const easy = mp ? `${pc(mp + 30)}–${pc(mp + 65)} /km` : "ritmo en el que puedas hablar";
 
   // --- carga reciente ---
   const past = runs.filter((r) => r.date < today);
@@ -359,7 +359,7 @@ function recommendToday({ today, ck, g, runs, wos, daily }) {
 
   const missing = [];
   if (!ck?.energy) missing.push("haz el check-in");
-  if (!g.sleep_seconds) missing.push("sincroniza el reloj");
+  if (!g.sleep_seconds) missing.push("duerme con el reloj puesto (sueño, HRV y pulso en reposo)");
   return { ...r, state, sig: sig.sort((a, b) => b.w - a.w), tip, missing };
 }
 
