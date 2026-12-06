@@ -871,7 +871,7 @@ function renderExerciseDetail(stats, ex) {
     <div class="rows">
       ${[...dates].reverse().slice(0, 30).map((d) => {
         const day = days[d];
-        const detail = day.sets.map((s) => `${s.v}${s.kg ? `<span class="muted">+${num(s.kg, 1)}</span>` : ""}`).join(" · ");
+        const detail = day.sets.map((s) => `${s.v}${s.kg ? `<span class="muted"> +${num(s.kg, s.kg % 1 ? 1 : 0)} kg</span>` : ""}`).join(" · ");
         return row({ t: niceDate(d), s: detail, rt: `${day.total}${u.short}`, rs: `${day.sets.length} series` });
       }).join("")}
     </div>`;
