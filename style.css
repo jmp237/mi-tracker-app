@@ -82,7 +82,7 @@ input[type="checkbox"] { width: 22px; height: 22px; -webkit-appearance: checkbox
 
 .tabbar {
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 5;
-  display: grid; grid-template-columns: repeat(4, 1fr);
+  display: grid; grid-template-columns: repeat(5, 1fr);
   padding: 8px 8px calc(var(--safe-bottom) + 8px);
   background: rgba(0, 0, 0, .92); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
   border-top: 1px solid var(--divider);
@@ -187,7 +187,7 @@ input[type="checkbox"] { width: 22px; height: 22px; -webkit-appearance: checkbox
 /* ---------- Varios ---------- */
 .toast {
   position: fixed; left: 50%; transform: translateX(-50%);
-  top: calc(var(--safe-top) + 12px); z-index: 10;
+  top: calc(var(--safe-top) + 12px); z-index: 30;
   background: #fff; color: #000; padding: 12px 18px; border-radius: 999px;
   font-weight: 600; font-size: 14px; box-shadow: 0 10px 30px rgba(0,0,0,.6);
 }
@@ -203,6 +203,57 @@ input[type="checkbox"] { width: 22px; height: 22px; -webkit-appearance: checkbox
 .mini-sub { font-size: 12px; color: var(--muted); margin-top: 1px; min-height: 1.3em; }
 .chart.mini-chart { height: 64px; margin: 6px 0 0; }
 .chart.mini-chart .empty-chart { font-size: 12px; padding: 0 4px; place-items: center start; text-align: left; }
+
+/* ---------- Zonas de pulso y fases de sueño ---------- */
+.zbar, .sleepbar { display: flex; gap: 2px; height: 12px; margin: 14px 0 10px; }
+.zbar span, .sleepbar span { border-radius: 3px; min-width: 3px; }
+.zlist > div { display: grid; grid-template-columns: 12px 1fr auto 70px; gap: 10px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--divider); font-size: 14px; }
+.zlist i, .sleeplegend i { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+.zlist b { font-weight: 600; }
+.zlist em { font-style: normal; color: var(--muted); text-align: right; }
+.sleepbar { margin: 2px 0 8px; }
+.sleeplegend { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 12px; color: var(--muted); padding-bottom: 12px; border-bottom: 1px solid var(--divider); }
+.sleeplegend i { margin-right: 5px; vertical-align: -1px; }
+.sb-deep { background: #3d5afe; } .sb-rem { background: #b388ff; } .sb-light { background: #64b5f6; } .sb-awake { background: #ff8a80; }
+
+/* ---------- Comida ---------- */
+.daynav { display: flex; align-items: center; justify-content: space-between; margin-top: 4px; }
+.daynav span { font-weight: 600; }
+.daynav button { background: none; border: 0; color: var(--text); padding: 6px; cursor: pointer; }
+.daynav button:disabled { color: var(--faint); }
+.daynav .flip svg { transform: scaleX(-1); }
+.macros { display: grid; gap: 14px; margin: 16px 0 4px; }
+.mbar-top { display: flex; justify-content: space-between; font-size: 14px; margin-bottom: 6px; }
+.mbar-top span { color: var(--muted); }
+.mbar-top em { font-style: normal; color: var(--muted); font-weight: 500; }
+.mbar-track { height: 6px; background: var(--field-2); border-radius: 3px; overflow: hidden; }
+.mbar-track span { display: block; height: 100%; background: #fff; border-radius: 3px; }
+.mbar-track span.done { background: var(--up); }
+.section-title.meal-title { font-size: 18px; align-items: center; gap: 8px; }
+.section-title.meal-title .muted { font-size: 14px; font-weight: 500; margin-right: auto; }
+.section-title .add-food { font-size: 15px; }
+.sheet {
+  position: fixed; inset: 0; z-index: 20; background: var(--bg); overflow-y: auto;
+  padding: calc(var(--safe-top) + 10px) 20px calc(var(--safe-bottom) + 30px); animation: up .2s ease;
+}
+@keyframes up { from { transform: translateY(24px); opacity: 0; } to { transform: none; opacity: 1; } }
+.sheet-head { display: flex; justify-content: space-between; align-items: center; min-height: 42px; }
+.sheet-head b { font-size: 17px; }
+.sheet-head .icon-btn { background: none; border: 0; color: var(--muted); font-size: 20px; padding: 6px; cursor: pointer; }
+.sheet-body { max-width: 600px; margin: 0 auto; }
+.sheet-body > input { margin-top: 8px; }
+.sh-label { font-size: 13px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .04em; margin: 20px 0 2px; }
+.portion { padding-top: 18px; }
+.portion > .t { font-size: 20px; font-weight: 700; }
+.portion > .s { font-size: 13px; margin-top: 4px; }
+.portion .chips { margin-top: 14px; }
+.portion-sum { margin-top: 14px; color: var(--muted); font-size: 14px; }
+.portion-sum b { color: var(--text); font-size: 17px; }
+body.noscroll { overflow: hidden; }
+.fld { display: grid; gap: 6px; font-size: 13px; color: var(--muted); font-weight: 600; }
+.fld input, .fld select { color: var(--text); font-weight: 500; }
+#logout2 { display: flex; align-items: center; justify-content: center; gap: 8px; color: var(--down); }
+#logout2 svg.i { width: 18px; height: 18px; }
 
 /* ---------- Progreso: lista y ficha ---------- */
 .topbar .back {

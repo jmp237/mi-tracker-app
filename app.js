@@ -160,9 +160,7 @@ $("#login-form").addEventListener("submit", async (e) => {
   if (error) $("#login-error").textContent = "Email o contraseña incorrectos";
 });
 
-$("#logout").addEventListener("click", async () => {
-  if (confirm("¿Cerrar sesión?")) await db.auth.signOut();
-});
+$("#profile-btn").addEventListener("click", () => openProfile());
 
 db.auth.onAuthStateChange((event, session) => {
   // setTimeout: Supabase recomienda no llamar a la base de datos dentro de este callback
@@ -172,7 +170,7 @@ db.auth.onAuthStateChange((event, session) => {
 // =====================================================================
 // Navegación
 // =====================================================================
-const TITLES = { hoy: "Hoy", entrenar: "Entrenar", carreras: "Carreras", progreso: "Progreso" };
+const TITLES = { hoy: "Hoy", entrenar: "Entrenar", carreras: "Carreras", comida: "Comida", progreso: "Progreso", perfil: "Perfil" };
 let currentView = "hoy";
 
 document.querySelectorAll(".tabbar button").forEach((b) => b.addEventListener("click", () => openView(b.dataset.view)));
@@ -182,7 +180,9 @@ async function openView(name) {
   document.querySelectorAll(".tabbar button").forEach((b) => b.classList.toggle("active", b.dataset.view === name));
   document.querySelectorAll(".view").forEach((v) => v.classList.toggle("hidden", v.id !== "view-" + name));
   $("#view-title").textContent = TITLES[name];
-  pgDetail = null;   // al cambiar de pestaña, Progreso vuelve a la lista
+  pgDetail = null;   // al cambiar de pestaña, las fichas se cierran
+  runDetail = null;
+  if (name !== "comida") foodDate = null;
   setBack(null);
   window.scrollTo(0, 0);
   try { await VIEWS[name](); } catch (err) { console.error(err); }
@@ -249,14 +249,16 @@ async function viewHoy() {
   const today = localISO();
   const monday = mondayOf(today);
 
-  const [cks, gd, runs, wos, gsleep] = await Promise.all([
+  const [cks, gd, runs, wos, eaten, gsleep] = await Promise.all([
     db.from("daily_checkin").select("*").gte("date", addDays(today, -400)).order("date"),
     db.from("garmin_daily").select("*").eq("date", today).maybeSingle(),
     db.from("garmin_activities").select("date,distance_m,duration_s,avg_hr").ilike("type", "%running%").gte("date", monday).order("start_time", { ascending: false }),
     db.from("workouts").select("id").gte("date", monday),
+    db.from("meals").select("grams,food:foods(kcal_100g,protein_100g)").eq("date", today),
     db.from("garmin_daily").select("date,sleep_seconds,sleep_score").gte("date", addDays(today, -400)).not("sleep_seconds", "is", null),
   ]);
-  [cks, gd, runs, wos, gsleep].forEach((r) => check(r.error));
+  [cks, gd, runs, wos, eaten, gsleep].forEach((r) => check(r.error));
+  const ate = (eaten.data || []).reduce((a, m) => { const x = macroOf(m.food, m.grams); return { kcal: a.kcal + x.kcal, p: a.p + x.p }; }, { kcal: 0, p: 0 });
 
   const all = cks.data || [];
   const sleepBy = Object.fromEntries((gsleep.data || []).map((r) => [r.date, r]));
@@ -310,10 +312,16 @@ async function viewHoy() {
     <h2 class="section-title">Anoche</h2>
     <div class="rows">
       ${g.sleep_seconds ? [
-        row({ ic: "moon", t: "Sueño", s: g.sleep_score ? `Puntuación ${g.sleep_score}` : "", rt: `${num(g.sleep_seconds / 3600)} h`, rs: g.deep_sleep_seconds ? `${num(g.deep_sleep_seconds / 3600)} h profundo` : "" }),
+        row({ ic: "moon", t: "Sueño", s: [g.sleep_score ? `Puntuación ${g.sleep_score}` : "", g.sleep_start && g.sleep_end ? `${g.sleep_start.slice(11, 16)} → ${g.sleep_end.slice(11, 16)}` : ""].filter(Boolean).join(" · "), rt: hm(g.sleep_seconds), rs: g.sleep_need_min ? `necesitabas ${hm(g.sleep_need_min * 60)}` : "" }),
+        g.deep_sleep_seconds != null ? `<div class="sleepbar">${[["deep", "Profundo"], ["rem", "REM"], ["light", "Ligero"], ["awake", "Despierto"]].map(([k, l]) => {
+          const s = g[`${k}_sleep_seconds`] || 0;
+          return s ? `<span class="sb-${k}" style="flex:${s}"></span>` : "";
+        }).join("")}</div>
+        <div class="sleeplegend">${[["deep", "Profundo"], ["rem", "REM"], ["light", "Ligero"], ["awake", "Despierto"]].map(([k, l]) => `<span><i class="sb-${k}"></i>${l} ${hm(g[`${k}_sleep_seconds`] || 0)}</span>`).join("")}</div>` : "",
+        row({ ic: "battery", t: "Body Battery", s: g.body_battery_charged ? `recargó +${g.body_battery_charged} durmiendo` : "", rt: g.body_battery_high ?? "–", rs: "máximo" }),
+        g.respiration_avg || g.spo2_avg ? row({ ic: "wave", t: "Respiración", s: g.spo2_avg ? `Oxígeno medio ${num(g.spo2_avg, 0)} %` : "", rt: g.respiration_avg ? `${num(g.respiration_avg, 0)} rpm` : "–" }) : "",
         row({ ic: "wave", t: "HRV", s: g.hrv_status ? cap(String(g.hrv_status).toLowerCase()) : "", rt: g.hrv_last_night ? `${g.hrv_last_night} ms` : "–", rs: g.hrv_weekly_avg ? `media 7 d: ${g.hrv_weekly_avg}` : "" }),
         row({ ic: "heart", t: "Pulso en reposo", rt: g.resting_hr ? `${g.resting_hr} ppm` : "–" }),
-        row({ ic: "battery", t: "Body Battery", rt: g.body_battery_high ?? "–", rs: "máximo" }),
       ].join("") : `<p class="empty">Duerme con el reloj y mañana a las 7:30 verás aquí tu sueño, HRV y pulso en reposo.</p>`}
     </div>
 
@@ -323,6 +331,8 @@ async function viewHoy() {
       ["Carreras", (runs.data || []).length],
       ["Calistenia", (wos.data || []).length],
       ["Última carrera", lastRun ? shortDate(lastRun.date) : "–"],
+      ["Comido hoy", `${fmtKcal(ate.kcal)} kcal`],
+      ["Proteína hoy", `${num(ate.p, 0)} g`],
     ])}`;
 
   renderCheckin(done, g);
@@ -600,16 +610,51 @@ async function createExercise() {
 const RUN_RANGES = [[7, "1S"], [30, "1M"], [90, "3M"], [180, "6M"], [365, "1A"]];
 const RANGE_NAME = { 7: "última semana", 30: "último mes", 90: "últimos 3 meses", 180: "últimos 6 meses", 365: "último año" };
 let runRange = 30;
+let runDetail = null;   // id de la carrera abierta (null = resumen)
+
+// zonas de pulso: una sola gama de color, de apagado (Z1) a intenso (Z5)
+const ZONE_COLORS = ["#4a4a4f", "#5d7f9e", "#e0a526", "#ff8a4f", "#ff5a4f"];
+const ZONE_NAMES = ["Z1 recuperación", "Z2 suave", "Z3 aeróbico", "Z4 umbral", "Z5 máximo"];
+const TE_LABELS = {
+  RECOVERY: "Recuperación", AEROBIC_BASE: "Base aeróbica", TEMPO: "Tempo", LACTATE_THRESHOLD: "Umbral",
+  VO2MAX: "VO2 máx.", ANAEROBIC_CAPACITY: "Anaeróbico", SPEED: "Velocidad", NO_BENEFIT: "Sin beneficio",
+};
+const fmtTime = (s) => {
+  if (!s) return "–";
+  s = Math.round(s);
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+  return h ? `${h}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}` : `${m}:${String(sec).padStart(2, "0")}`;
+};
+
+function zonesHtml(zones) {
+  const total = zones.reduce((s, z) => s + z, 0);
+  if (!total) return `<p class="empty">Sin datos de pulso.</p>`;
+  const pct = zones.map((z) => (z / total) * 100);
+  return `
+    <div class="zbar">${pct.map((p, i) => p > 0 ? `<span style="flex:${p};background:${ZONE_COLORS[i]}"></span>` : "").join("")}</div>
+    <div class="zlist">
+      ${zones.map((z, i) => `
+        <div><i style="background:${ZONE_COLORS[i]}"></i><span>${ZONE_NAMES[i]}</span>
+        <b>${num(pct[i], 0)} %</b><em>${hm(z)}</em></div>`).join("")}
+    </div>`;
+}
+const sumZones = (list) => list.reduce((acc, r) => (r.hr_zones_s || []).map((z, i) => (acc[i] || 0) + (z || 0)), [0, 0, 0, 0, 0]);
 
 async function viewCarreras() {
+  setBack(runDetail ? "Carreras" : null);
+  if (runDetail) return renderRunDetail(runDetail);
   const el = $("#view-carreras");
   const today = localISO();
-  const { data: runs, error } = await db.from("garmin_activities")
-    .select("activity_id,date,name,distance_m,duration_s,avg_hr,aerobic_te,elevation_gain_m")
-    .ilike("type", "%running%")
-    .gte("date", addDays(today, -(2 * 365)))
-    .order("start_time", { ascending: false });
-  check(error);
+  const [{ data: runs, error }, preds] = await Promise.all([
+    db.from("garmin_activities")
+      .select("activity_id,date,name,distance_m,duration_s,avg_hr,aerobic_te,elevation_gain_m,vo2max,hr_zones_s,training_label")
+      .ilike("type", "%running%")
+      .gte("date", addDays(today, -(2 * 365)))
+      .order("start_time", { ascending: false }),
+    db.from("garmin_daily").select("date,race_5k_s,race_10k_s,race_half_s,race_marathon_s")
+      .not("race_10k_s", "is", null).gte("date", addDays(today, -400)).order("date"),
+  ]);
+  check(error); check(preds.error);
 
   const R = runRange;
   const start = addDays(today, -(R - 1));
@@ -633,6 +678,16 @@ async function viewCarreras() {
   const elev = cur.reduce((s, r) => s + (r.elevation_gain_m || 0), 0);
   const curPace = paceSec(sec(cur), kmCur * 1000), prevPace = paceSec(sec(prev), kmPrev * 1000);
 
+  // forma: VO2 máx. (de cada carrera) y predicción de 10K (de Garmin), en el periodo (mín. 3 meses para ver tendencia)
+  const formSince = addDays(today, -(Math.max(R, 90) - 1));
+  const vo2Pts = [...runs].reverse().filter((r) => r.vo2max && r.date >= formSince).map((r) => ({ date: r.date, v: r.vo2max }));
+  const predRows = (preds.data || []).filter((p) => p.date >= formSince);
+  const p10Pts = predRows.map((p) => ({ date: p.date, v: p.race_10k_s }));
+  const lastPred = (preds.data || []).at(-1), firstPred = predRows[0];
+  const zones = sumZones(cur);
+  const zTotal = zones.reduce((s, z) => s + z, 0);
+  const easyPct = zTotal ? ((zones[0] + zones[1]) / zTotal) * 100 : null;
+
   // Sin datos del periodo anterior no tiene sentido comparar (p. ej. antes de sincronizar)
   const heroDelta = prev.length
     ? deltaHtml(kmCur, kmPrev, { unit: " km", suffix: "vs periodo anterior" })
@@ -653,15 +708,42 @@ async function viewCarreras() {
     ])}
     ${curPace && prevPace ? `<p class="note">Ritmo vs periodo anterior: ${deltaHtml(curPace, prevPace, { unit: " s/km", decimals: 0, higherIsBetter: false })}</p>` : ""}
 
+    <h2 class="section-title">Forma física</h2>
+    <div class="mini-grid">
+      <div class="mini">
+        <div class="mini-label">VO2 máx.</div>
+        <div class="mini-value" id="cv-value">${vo2Pts.length ? vo2Pts.at(-1).v : "—"}</div>
+        <div class="mini-sub" id="cv-sub">${vo2Pts.length > 1 ? deltaHtml(vo2Pts.at(-1).v, vo2Pts[0].v, { decimals: 0, suffix: `desde ${shortDate(vo2Pts[0].date)}` }) : "lo calcula el reloj al correr"}</div>
+        <div class="chart mini-chart" id="cv-chart"></div>
+      </div>
+      <div class="mini">
+        <div class="mini-label">Predicción 10K</div>
+        <div class="mini-value" id="cp-value">${lastPred ? fmtTime(lastPred.race_10k_s) : "—"}</div>
+        <div class="mini-sub" id="cp-sub">${lastPred && firstPred && firstPred !== lastPred ? deltaHtml(lastPred.race_10k_s, firstPred.race_10k_s, { unit: " s", decimals: 0, higherIsBetter: false, suffix: `desde ${shortDate(firstPred.date)}` }) : "estimación de Garmin"}</div>
+        <div class="chart mini-chart" id="cp-chart"></div>
+      </div>
+    </div>
+    ${lastPred ? kv([
+      ["5K", fmtTime(lastPred.race_5k_s)],
+      ["10K", fmtTime(lastPred.race_10k_s)],
+      ["Media maratón", fmtTime(lastPred.race_half_s)],
+      ["Maratón", fmtTime(lastPred.race_marathon_s)],
+    ]) : `<p class="note">Las predicciones de carrera aparecerán tras la próxima sincronización.</p>`}
+
+    <h2 class="section-title">Intensidad</h2>
+    ${zonesHtml(zones)}
+    ${easyPct != null ? `<p class="note">Suave (Z1–Z2): <b class="${easyPct >= 70 ? "up" : "warn"}">${num(easyPct, 0)} %</b> del tiempo. Para mejorar la base aeróbica se suele recomendar que la mayoría del tiempo (≈80 %) sea suave.</p>` : ""}
+
     <h2 class="section-title">Actividad</h2>
-    <div class="rows">
-      ${cur.slice(0, 40).map((r) => row({
-        ic: "run",
-        t: `${num(r.distance_m / 1000, 2)} km`,
-        s: `${niceDate(r.date)} · ${hm(r.duration_s)}`,
-        rt: `${fmtPace(paceSec(r.duration_s, r.distance_m))} /km`,
-        rs: `${r.avg_hr ?? "–"} ppm${r.aerobic_te ? ` · TE ${num(r.aerobic_te)}` : ""}`,
-      })).join("") || `<p class="empty">Sin carreras en este periodo.</p>`}
+    <div class="rows" id="c-list">
+      ${cur.slice(0, 60).map((r) => `
+        <div class="row tap" data-run="${r.activity_id}">
+          <div class="ic">${icon("run")}</div>
+          <div class="main"><div class="t">${num(r.distance_m / 1000, 2)} km</div>
+            <div class="s">${niceDate(r.date)} · ${hm(r.duration_s)}${r.training_label ? ` · ${TE_LABELS[r.training_label] || ""}` : ""}</div></div>
+          <div class="r"><div class="t">${fmtPace(paceSec(r.duration_s, r.distance_m))} /km</div>
+            <div class="s">${r.avg_hr ?? "–"} ppm</div></div>
+        </div>`).join("") || `<p class="empty">Sin carreras en este periodo.</p>`}
     </div>`;
 
   lineChart($("#c-chart"), pts, {
@@ -676,7 +758,96 @@ async function viewCarreras() {
       $("#c-delta").innerHTML = `<span class="when">${niceDate(pts[i].date)}${dayKm ? ` · corriste ${num(dayKm)} km` : ""}</span>`;
     },
   });
+  miniChart("cv", vo2Pts, (v) => v, "Corre con GPS para ver tu VO2 máx.");
+  miniChart("cp", p10Pts, fmtTime, "Sin predicciones todavía", false);
   bindRanges("c-ranges", (r) => { runRange = Number(r); viewCarreras(); });
+  $("#c-list").addEventListener("click", (e) => {
+    const r = e.target.closest("[data-run]");
+    if (r) { runDetail = Number(r.dataset.run); history.pushState({ detail: true }, ""); window.scrollTo(0, 0); viewCarreras(); }
+  });
+}
+
+// minigráfica con número encima que cambia al pasar el dedo
+function miniChart(id, pts, fmt, empty, higherIsBetter = true) {
+  const value = $(`#${id}-value`), sub = $(`#${id}-sub`);
+  const v0 = value.innerHTML, s0 = sub.innerHTML;
+  lineChart($(`#${id}-chart`), pts, {
+    empty, higherIsBetter,
+    onScrub: (i) => {
+      if (i == null) { value.innerHTML = v0; sub.innerHTML = s0; return; }
+      value.innerHTML = fmt(pts[i].v);
+      sub.textContent = shortDate(pts[i].date);
+    },
+  });
+}
+
+// ---------- Ficha de una carrera ----------
+async function renderRunDetail(id) {
+  const el = $("#view-carreras");
+  const { data: r, error } = await db.from("garmin_activities")
+    .select("activity_id,date,start_time,name,distance_m,duration_s,moving_s,avg_hr,max_hr,avg_cadence,elevation_gain_m,calories,aerobic_te,anaerobic_te,vo2max,avg_power,stride_cm,gct_ms,vert_osc_cm,hr_zones_s,training_label,body_battery_diff,fastest_1k_s,fastest_5k_s,fastest_10k_s,laps")
+    .eq("activity_id", id).single();
+  check(error);
+  const pace = paceSec(r.duration_s, r.distance_m);
+  const laps = (r.laps || []).filter((l) => l.d > 50 && l.t);
+  const lapPts = laps.map((l, i) => ({ date: r.date, v: (l.d / l.t) * 3.6, i }));   // km/h: arriba = más rápido
+  const hour = r.start_time ? r.start_time.slice(11, 16) : "";
+  const heroDelta = `<span class="when">${fmtPace(pace)} /km · ${fmtTime(r.duration_s)} · ${niceDate(r.date)} ${hour}</span>`;
+
+  el.innerHTML = `
+    ${hero("rd", esc(r.name || "Carrera"), `${num(r.distance_m / 1000, 2)}<small>km</small>`, heroDelta)}
+    <div class="chart" id="rd-chart"></div>
+    <p class="note" style="margin-top:4px">Velocidad en cada parcial · pasa el dedo para ver el ritmo</p>
+
+    <h2 class="section-title">Datos</h2>
+    ${kv([
+      ["Ritmo", `${fmtPace(pace)} /km`],
+      ["Tiempo", fmtTime(r.duration_s)],
+      ["Pulso medio", r.avg_hr ? `${r.avg_hr} ppm` : "–"],
+      ["Pulso máx.", r.max_hr ? `${r.max_hr} ppm` : "–"],
+      ["Cadencia", r.avg_cadence ? `${num(r.avg_cadence, 0)} ppm` : "–"],
+      ["Zancada", r.stride_cm ? `${num(r.stride_cm / 100, 2)} m` : "–"],
+      ["Potencia", r.avg_power ? `${r.avg_power} W` : "–"],
+      ["Desnivel +", r.elevation_gain_m ? `${num(r.elevation_gain_m, 0)} m` : "–"],
+      ["Calorías", r.calories ? `${r.calories} kcal` : "–"],
+      ["Body Battery", r.body_battery_diff != null ? `${r.body_battery_diff}` : "–"],
+      ["Efecto aeróbico", r.aerobic_te ? `${num(r.aerobic_te)}${r.training_label ? ` · ${TE_LABELS[r.training_label] || ""}` : ""}` : "–"],
+      ["VO2 máx.", r.vo2max ?? "–"],
+    ])}
+
+    <h2 class="section-title">Zonas de pulso</h2>
+    ${zonesHtml(r.hr_zones_s || [0, 0, 0, 0, 0])}
+
+    ${r.fastest_1k_s ? `<h2 class="section-title">Mejores tramos</h2>${kv([
+      ["1 km", fmtTime(r.fastest_1k_s)],
+      ["5 km", fmtTime(r.fastest_5k_s)],
+      ["10 km", fmtTime(r.fastest_10k_s)],
+      ["Contacto suelo", r.gct_ms ? `${num(r.gct_ms, 0)} ms` : "–"],
+    ])}` : ""}
+
+    <h2 class="section-title">Parciales</h2>
+    <div class="rows">
+      ${laps.length ? laps.map((l, i) => {
+        const lp = l.t / (l.d / 1000);
+        const diff = lp - pace;
+        return row({
+          t: l.d >= 950 && l.d <= 1050 ? `Km ${i + 1}` : `${num(l.d / 1000, 2)} km`,
+          s: `${l.hr ? `${l.hr} ppm` : ""}${l.cad ? ` · ${l.cad} ppm cad.` : ""}${l.up ? ` · +${num(l.up, 0)} m` : ""}`,
+          rt: `${fmtPace(lp)} /km`, rClass: Math.abs(diff) < 3 ? "" : diff < 0 ? "up" : "down",
+          rs: fmtTime(l.t),
+        });
+      }).join("") : `<p class="empty">Los parciales aparecerán tras la próxima sincronización.</p>`}
+    </div>`;
+
+  lineChart($("#rd-chart"), lapPts, {
+    empty: "Sin parciales todavía",
+    onScrub: (i) => {
+      if (i == null) { $("#rd-value").innerHTML = `${num(r.distance_m / 1000, 2)}<small>km</small>`; $("#rd-delta").innerHTML = heroDelta; return; }
+      const l = laps[i];
+      $("#rd-value").innerHTML = `${fmtPace(l.t / (l.d / 1000))}<small>/km</small>`;
+      $("#rd-delta").innerHTML = `<span class="when">Parcial ${i + 1}${l.hr ? ` · ${l.hr} ppm` : ""}</span>`;
+    },
+  });
 }
 
 // =====================================================================
@@ -806,7 +977,7 @@ function renderExerciseList(stats) {
 
 function openExercise(id) {
   pgDetail = id;
-  history.pushState({ ex: id }, "");
+  history.pushState({ detail: true }, "");
   window.scrollTo(0, 0);
   viewProgreso();
 }
@@ -920,15 +1091,469 @@ function setBack(label) {
   $("#view-title").classList.toggle("hidden", !!label);
   if (label) $("#back-label").textContent = label;
 }
-$("#back").addEventListener("click", () => {
-  if (history.state?.ex) history.back();
-  else { pgDetail = null; viewProgreso(); }
-});
-window.addEventListener("popstate", () => {
+function closeDetail() {
+  if ($("#sheet") && !$("#sheet").classList.contains("hidden")) return closeSheet();
   if (currentView === "progreso" && pgDetail) { pgDetail = null; viewProgreso(); }
+  else if (currentView === "carreras" && runDetail) { runDetail = null; viewCarreras(); }
+  else if (currentView === "perfil") openView(prevView || "hoy");
+}
+$("#back").addEventListener("click", () => {
+  if (history.state?.detail) history.back();
+  else closeDetail();
 });
+window.addEventListener("popstate", closeDetail);
 
 
-const VIEWS = { hoy: viewHoy, entrenar: viewEntrenar, carreras: viewCarreras, progreso: viewProgreso };
+// =====================================================================
+// COMIDA
+// =====================================================================
+const MEAL_TYPES = [["desayuno", "Desayuno"], ["comida", "Comida"], ["merienda", "Merienda"], ["cena", "Cena"], ["snack", "Picoteo"]];
+const CALI_KCAL = 250;   // estimación por sesión de calistenia que no está grabada en el reloj
+let foodDate = null;     // día que estás viendo en Comida (null = hoy)
+let foodRange = 7;
+
+const macroOf = (food, grams) => ({
+  kcal: ((food.kcal_100g || 0) * grams) / 100,
+  p: ((food.protein_100g || 0) * grams) / 100,
+  c: ((food.carbs_100g || 0) * grams) / 100,
+  f: ((food.fat_100g || 0) * grams) / 100,
+});
+const sumMacros = (list) => list.reduce((a, m) => ({ kcal: a.kcal + m.kcal, p: a.p + m.p, c: a.c + m.c, f: a.f + m.f }), { kcal: 0, p: 0, c: 0, f: 0 });
+const fmtKcal = (v) => Math.round(v).toLocaleString("es-ES");
+
+/**
+ * Gasto y objetivo de un día:
+ *   basal (fórmula de Mifflin con tu perfil; si falta, la de Garmin)
+ *   × factor de actividad diaria (lo que te mueves sin entrenar)
+ *   + ejercicio (calorías de las actividades del reloj, sin contar el basal de ese rato)
+ *   + calistenia no grabada en el reloj (estimación)
+ *   + ajuste del objetivo (déficit o superávit)
+ */
+async function dayTarget(date) {
+  const [prof, weight, gd, acts, wos] = await Promise.all([
+    db.from("profile").select("*").eq("id", 1).maybeSingle(),
+    db.from("body_metrics").select("date,weight_kg").lte("date", date).not("weight_kg", "is", null).order("date", { ascending: false }).limit(1).maybeSingle(),
+    db.from("garmin_daily").select("bmr_kcal").eq("date", date).maybeSingle(),
+    db.from("garmin_activities").select("calories,duration_s,type,name").eq("date", date),
+    db.from("workouts").select("id,garmin_activity_id").eq("date", date),
+  ]);
+  const p = prof.data || {};
+  const w = weight.data?.weight_kg ?? null;
+  const age = p.birth_year ? Number(date.slice(0, 4)) - p.birth_year : null;
+  let bmr = null, bmrSource = "";
+  if (w && p.height_cm && age && p.sex) {
+    bmr = 10 * w + 6.25 * p.height_cm - 5 * age + (p.sex === "m" ? -161 : 5);
+    bmrSource = "tu perfil";
+  } else if (gd.data?.bmr_kcal) {
+    bmr = gd.data.bmr_kcal;
+    bmrSource = "Garmin";
+  }
+  const factor = p.activity_factor || 1.4;
+  const base = bmr ? bmr * factor : null;
+  const actList = acts.data || [];
+  const exercise = actList.reduce((s, a) => s + Math.max(0, (a.calories || 0) - (bmr ? (bmr * (a.duration_s || 0)) / 86400 : 0)), 0);
+  const cali = (wos.data || []).filter((x) => !x.garmin_activity_id).length * CALI_KCAL;
+  const adjust = p.kcal_adjust || 0;
+  const target = base ? base + exercise + cali + adjust : null;
+  const protein = w ? w * (p.protein_per_kg || 1.8) : null;
+  const fat = w ? w * 0.9 : null;
+  const carbs = target && protein && fat ? Math.max(0, (target - protein * 4 - fat * 9) / 4) : null;
+  return { profile: p, weight: w, bmr, bmrSource, factor, base, exercise, cali, adjust, target, protein, fat, carbs, acts: actList };
+}
+
+async function viewComida() {
+  const el = $("#view-comida");
+  const today = localISO();
+  const day = foodDate || today;
+  const since = addDays(today, -(foodRange - 1));
+
+  const [meals, hist, t] = await Promise.all([
+    db.from("meals").select("id,meal_type,grams,food:foods(id,name,brand,kcal_100g,protein_100g,carbs_100g,fat_100g,serving_g,serving_name)").eq("date", day).order("created_at"),
+    db.from("meals").select("date,grams,food:foods(kcal_100g,protein_100g)").gte("date", since).lte("date", today),
+    dayTarget(day),
+  ]);
+  check(meals.error); check(hist.error);
+
+  const items = (meals.data || []).map((m) => ({ ...m, ...macroOf(m.food, m.grams) }));
+  const tot = sumMacros(items);
+  const dayLabel = day === today ? "hoy" : day === addDays(today, -1) ? "ayer" : niceDate(day).toLowerCase();
+
+  let heroDelta;
+  if (!t.target) heroDelta = `<span class="when">Completa tu perfil (arriba a la derecha) para ver tu objetivo</span>`;
+  else {
+    const left = t.target - tot.kcal;
+    heroDelta = left >= 0
+      ? `<span class="up">Te quedan ${fmtKcal(left)} kcal</span> <span class="when">de ${fmtKcal(t.target)}</span>`
+      : `<span class="down">Te pasas ${fmtKcal(-left)} kcal</span> <span class="when">de ${fmtKcal(t.target)}</span>`;
+  }
+
+  // histórico: kcal y proteína por día registrado
+  const perDay = {};
+  for (const m of hist.data || []) {
+    const d = (perDay[m.date] ??= { kcal: 0, p: 0 });
+    const x = macroOf(m.food, m.grams);
+    d.kcal += x.kcal; d.p += x.p;
+  }
+  const histDays = Object.keys(perDay).sort();
+  const kcalPts = histDays.map((d) => ({ date: d, v: Math.round(perDay[d].kcal) }));
+  const protPts = histDays.map((d) => ({ date: d, v: Math.round(perDay[d].p) }));
+  const avg = (pts) => (pts.length ? pts.reduce((s, x) => s + x.v, 0) / pts.length : null);
+
+  const bar = (label, val, goal, unit = "g") => {
+    const pct = goal ? Math.min(100, (val / goal) * 100) : 0;
+    return `
+      <div class="mbar">
+        <div class="mbar-top"><span>${label}</span><b>${num(val, 0)}${goal ? `<em> / ${num(goal, 0)} ${unit}</em>` : ` ${unit}`}</b></div>
+        <div class="mbar-track"><span style="width:${pct}%" class="${goal && val >= goal * 0.95 ? "done" : ""}"></span></div>
+      </div>`;
+  };
+
+  el.innerHTML = `
+    <div class="daynav">
+      <button id="fd-prev" aria-label="Día anterior">${icon("chevron")}</button>
+      <span>${cap(dayLabel)}</span>
+      <button id="fd-next" aria-label="Día siguiente" class="flip" ${day >= today ? "disabled" : ""}>${icon("chevron")}</button>
+    </div>
+    ${hero("f", `Calorías · ${dayLabel}`, `${fmtKcal(tot.kcal)}<small>kcal</small>`, heroDelta)}
+
+    <div class="macros">
+      ${bar("Proteína", tot.p, t.protein)}
+      ${bar("Carbohidratos", tot.c, t.carbs)}
+      ${bar("Grasa", tot.f, t.fat)}
+    </div>
+
+    ${MEAL_TYPES.map(([key, label]) => {
+      const list = items.filter((m) => (m.meal_type || "snack") === key);
+      const k = sumMacros(list).kcal;
+      return `
+        <h2 class="section-title meal-title">${label}<span class="muted">${list.length ? `${fmtKcal(k)} kcal` : ""}</span>
+          <button class="btn link add-food" data-meal="${key}">+ Añadir</button></h2>
+        <div class="rows">
+          ${list.map((m) => row({
+            t: esc(m.food.name),
+            s: `${num(m.grams, 0)} g${m.food.brand ? ` · ${esc(m.food.brand)}` : ""} · ${num(m.p, 0)} g prot.`,
+            rt: `${fmtKcal(m.kcal)} kcal`,
+            extra: `<button class="del" data-del="${m.id}" aria-label="Borrar">${icon("trash")}</button>`,
+          })).join("")}
+        </div>`;
+    }).join("")}
+
+    <h2 class="section-title">Gasto del día</h2>
+    ${t.bmr ? kv([
+      ["Basal", `${fmtKcal(t.bmr)} kcal`],
+      ["Día a día", `×${num(t.factor, 2)}`],
+      ["Ejercicio (reloj)", `${fmtKcal(t.exercise)} kcal`],
+      ["Calistenia (est.)", `${fmtKcal(t.cali)} kcal`],
+      ["Ajuste objetivo", `${t.adjust > 0 ? "+" : ""}${fmtKcal(t.adjust)} kcal`],
+      ["Objetivo", `<b>${fmtKcal(t.target)} kcal</b>`],
+    ]) : `<p class="empty">Rellena tu perfil (altura, peso, edad) para calcular cuánto gastas.</p>`}
+    ${t.bmr ? `<p class="note">Basal calculado con ${t.bmrSource}. El ejercicio sale del reloj; la calistenia sin reloj se estima en ${CALI_KCAL} kcal por sesión.</p>` : ""}
+
+    <h2 class="section-title">Tendencia</h2>
+    <div class="mini-grid">
+      <div class="mini">
+        <div class="mini-label">Calorías / día</div>
+        <div class="mini-value" id="fk-value">${avg(kcalPts) != null ? fmtKcal(avg(kcalPts)) : "—"}</div>
+        <div class="mini-sub" id="fk-sub">${kcalPts.length ? `media de ${kcalPts.length} días` : "sin registros"}</div>
+        <div class="chart mini-chart" id="fk-chart"></div>
+      </div>
+      <div class="mini">
+        <div class="mini-label">Proteína / día</div>
+        <div class="mini-value" id="fp-value">${avg(protPts) != null ? `${num(avg(protPts), 0)}<small>g</small>` : "—"}</div>
+        <div class="mini-sub" id="fp-sub">${t.protein ? `objetivo ${num(t.protein, 0)} g` : "media"}</div>
+        <div class="chart mini-chart" id="fp-chart"></div>
+      </div>
+    </div>
+    ${rangesHtml("f-ranges", [[7, "1S"], [30, "1M"], [90, "3M"]], foodRange)}`;
+
+  miniChart("fk", kcalPts, fmtKcal, "Registra comidas para ver la tendencia");
+  miniChart("fp", protPts, (v) => `${v}<small>g</small>`, "Registra comidas para ver la tendencia");
+  bindRanges("f-ranges", (r) => { foodRange = Number(r); viewComida(); });
+  $("#fd-prev").addEventListener("click", () => { foodDate = addDays(day, -1); viewComida(); });
+  $("#fd-next").addEventListener("click", () => { const n = addDays(day, 1); foodDate = n >= today ? null : n; viewComida(); });
+  el.querySelectorAll(".add-food").forEach((b) => b.addEventListener("click", () => openFoodSheet(day, b.dataset.meal)));
+  el.querySelectorAll("[data-del]").forEach((b) => b.addEventListener("click", async () => {
+    const { error } = await db.from("meals").delete().eq("id", b.dataset.del);
+    check(error);
+    viewComida();
+  }));
+}
+
+// ---------- Hoja para añadir un alimento ----------
+let sheetCtx = null;
+
+function closeSheet() {
+  $("#sheet").classList.add("hidden");
+  document.body.classList.remove("noscroll");
+  sheetCtx = null;
+}
+
+async function openFoodSheet(date, meal) {
+  sheetCtx = { date, meal };
+  const label = MEAL_TYPES.find(([k]) => k === meal)?.[1] || "";
+  const sh = $("#sheet");
+  sh.innerHTML = `
+    <div class="sheet-head">
+      <b>Añadir a ${label.toLowerCase()}</b>
+      <button class="icon-btn" id="sh-close" aria-label="Cerrar">✕</button>
+    </div>
+    <div class="sheet-body">
+      <input id="sh-q" type="search" placeholder="Busca un alimento o escribe un código de barras" autocomplete="off" enterkeyhint="search">
+      <div id="sh-results"></div>
+    </div>`;
+  sh.classList.remove("hidden");
+  document.body.classList.add("noscroll");
+  $("#sh-close").addEventListener("click", closeSheet);
+  const q = $("#sh-q");
+  let timer;
+  q.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(() => searchLocal(q.value.trim()), 250); });
+  q.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); q.blur(); searchOFF(q.value.trim()); } });
+  searchLocal("");
+  setTimeout(() => q.focus(), 50);
+}
+
+const foodRow = (f, attr) => `
+  <div class="row tap" ${attr}>
+    <div class="main"><div class="t">${esc(f.name)}</div>
+      <div class="s">${f.brand ? `${esc(f.brand)} · ` : ""}${fmtKcal(f.kcal_100g || 0)} kcal · ${num(f.protein_100g || 0, 1)} g prot. /100 g</div></div>
+  </div>`;
+
+async function searchLocal(text) {
+  const box = $("#sh-results");
+  if (!box) return;
+  let html = "";
+  if (!text) {
+    // recientes: lo último que has comido
+    const { data } = await db.from("meals").select("food:foods(*)").order("created_at", { ascending: false }).limit(60);
+    const seen = new Set();
+    const recent = (data || []).map((m) => m.food).filter((f) => f && !seen.has(f.id) && seen.add(f.id)).slice(0, 15);
+    html = recent.length ? `<div class="sh-label">Recientes</div><div class="rows">${recent.map((f) => foodRow(f, `data-food="${f.id}"`)).join("")}</div>`
+      : `<p class="note">Escribe para buscar entre los alimentos básicos y tus productos. Pulsa <b>Buscar</b> en el teclado para buscar productos con marca.</p>`;
+    sheetCtx.local = recent;
+  } else {
+    const { data } = await db.from("foods").select("*").ilike("name", `%${text}%`).order("is_basic", { ascending: false }).limit(25);
+    sheetCtx.local = data || [];
+    html = `
+      ${data?.length ? `<div class="sh-label">Mis alimentos</div><div class="rows">${data.map((f) => foodRow(f, `data-food="${f.id}"`)).join("")}</div>` : ""}
+      <button class="btn outline full" id="sh-off" style="margin-top:14px">Buscar «${esc(text)}» en productos con marca</button>`;
+  }
+  html += `<button class="btn link full" id="sh-new" style="margin-top:8px">Crear un alimento a mano</button>`;
+  box.innerHTML = html;
+  box.querySelectorAll("[data-food]").forEach((r) => r.addEventListener("click", () =>
+    showPortion(sheetCtx.local.find((f) => f.id === Number(r.dataset.food)))));
+  $("#sh-off")?.addEventListener("click", () => searchOFF(text));
+  $("#sh-new").addEventListener("click", () => showNewFood(text));
+}
+
+// Open Food Facts: base de datos abierta y gratuita de productos (con marca y código de barras)
+function offToFood(p) {
+  const n = p.nutriments || {};
+  const kcal = n["energy-kcal_100g"] ?? (n["energy_100g"] ? n["energy_100g"] / 4.184 : null);
+  if (kcal == null) return null;
+  return {
+    barcode: p.code, name: (p.product_name_es || p.product_name || "").trim() || "Producto sin nombre",
+    brand: (p.brands || "").split(",")[0].trim() || null,
+    kcal_100g: Math.round(kcal), protein_100g: n.proteins_100g ?? 0, carbs_100g: n.carbohydrates_100g ?? 0,
+    fat_100g: n.fat_100g ?? 0, fiber_100g: n.fiber_100g ?? null,
+    serving_g: Number(p.serving_quantity) || null, serving_name: p.serving_size || null, source: "openfoodfacts",
+  };
+}
+
+async function searchOFF(text) {
+  const box = $("#sh-results");
+  if (!text || !box) return;
+  box.innerHTML = `<p class="note">Buscando productos…</p>`;
+  const fields = "code,product_name,product_name_es,brands,nutriments,serving_quantity,serving_size";
+  try {
+    let products;
+    if (/^\d{8,14}$/.test(text)) {
+      const r = await fetch(`https://world.openfoodfacts.org/api/v2/product/${text}.json?fields=${fields}`);
+      const j = await r.json();
+      products = j.product ? [{ ...j.product, code: text }] : [];
+    } else {
+      const url = `https://es.openfoodfacts.org/cgi/search.pl?search_terms=${encodeURIComponent(text)}&search_simple=1&action=process&json=1&page_size=25&fields=${fields}`;
+      const r = await fetch(url);
+      products = (await r.json()).products || [];
+    }
+    const foods = products.map(offToFood).filter(Boolean);
+    sheetCtx.off = foods;
+    box.innerHTML = `
+      <div class="sh-label">Productos con marca</div>
+      <div class="rows">${foods.map((f, i) => foodRow(f, `data-off="${i}"`)).join("") || `<p class="empty">Nada encontrado. Prueba con otras palabras o créalo a mano.</p>`}</div>
+      <button class="btn link full" id="sh-back" style="margin-top:8px">‹ Volver a mis alimentos</button>`;
+    box.querySelectorAll("[data-off]").forEach((r) => r.addEventListener("click", () => showPortion(sheetCtx.off[Number(r.dataset.off)])));
+    $("#sh-back").addEventListener("click", () => searchLocal($("#sh-q").value.trim()));
+  } catch (err) {
+    console.error(err);
+    box.innerHTML = `<p class="empty">No se pudo conectar con Open Food Facts. Inténtalo en un momento.</p>`;
+  }
+}
+
+function showPortion(food) {
+  const box = $("#sh-results");
+  const chips = [];
+  if (food.serving_g) chips.push([food.serving_g, `${food.serving_name || "1 ración"} · ${num(food.serving_g, 0)} g`]);
+  if (food.serving_g) chips.push([food.serving_g * 2, `×2 · ${num(food.serving_g * 2, 0)} g`]);
+  chips.push([100, "100 g"]);
+  const start = food.serving_g || 100;
+  box.innerHTML = `
+    <div class="portion">
+      <div class="t">${esc(food.name)}</div>
+      <div class="s muted">${food.brand ? `${esc(food.brand)} · ` : ""}por 100 g: ${fmtKcal(food.kcal_100g)} kcal · P ${num(food.protein_100g, 1)} · C ${num(food.carbs_100g, 1)} · G ${num(food.fat_100g, 1)}</div>
+      <div class="chips" id="pt-chips">${chips.map(([g, l]) => `<button class="chip" data-g="${g}">${esc(l)}</button>`).join("")}</div>
+      <div class="inline-field"><label for="pt-g">Cantidad (g)</label><input id="pt-g" type="number" inputmode="decimal" min="1" value="${Math.round(start)}"></div>
+      <div class="portion-sum" id="pt-sum"></div>
+      <button class="btn primary full" id="pt-add" style="margin-top:16px">Añadir</button>
+      <button class="btn link muted full" id="pt-back">‹ Volver</button>
+    </div>`;
+  const input = $("#pt-g");
+  const upd = () => {
+    const g = Number(String(input.value).replace(",", ".")) || 0;
+    const m = macroOf(food, g);
+    $("#pt-sum").innerHTML = `<b>${fmtKcal(m.kcal)} kcal</b> · ${num(m.p, 1)} g prot. · ${num(m.c, 1)} g carb. · ${num(m.f, 1)} g grasa`;
+  };
+  input.addEventListener("input", upd);
+  $("#pt-chips").addEventListener("click", (e) => { const b = e.target.closest("[data-g]"); if (b) { input.value = Math.round(b.dataset.g); upd(); } });
+  $("#pt-back").addEventListener("click", () => searchLocal($("#sh-q").value.trim()));
+  $("#pt-add").addEventListener("click", async () => {
+    const g = Number(String(input.value).replace(",", "."));
+    if (!g || g <= 0) return toast("Pon una cantidad");
+    let foodId = food.id;
+    if (!foodId) {
+      // producto de Open Food Facts: lo guardamos en tus alimentos (si ya estaba, lo reutilizamos)
+      const { data, error } = await db.from("foods").upsert(food, { onConflict: "barcode" }).select("id").single();
+      check(error);
+      foodId = data.id;
+    }
+    const { error } = await db.from("meals").insert({ date: sheetCtx.date, meal_type: sheetCtx.meal, food_id: foodId, grams: g });
+    check(error);
+    closeSheet();
+    toast("Añadido");
+    viewComida();
+  });
+  upd();
+}
+
+function showNewFood(name = "") {
+  const box = $("#sh-results");
+  box.innerHTML = `
+    <div class="sh-label">Nuevo alimento · valores por 100 g</div>
+    <div class="stack">
+      <input id="nf-name" placeholder="Nombre" value="${esc(name)}">
+      <div class="grid-2">
+        <input id="nf-kcal" type="number" inputmode="decimal" placeholder="Calorías (kcal)">
+        <input id="nf-p" type="number" inputmode="decimal" placeholder="Proteína (g)">
+        <input id="nf-c" type="number" inputmode="decimal" placeholder="Carbohidratos (g)">
+        <input id="nf-f" type="number" inputmode="decimal" placeholder="Grasa (g)">
+        <input id="nf-sg" type="number" inputmode="decimal" placeholder="Ración (g, opcional)">
+        <input id="nf-sn" placeholder="Nombre ración (opcional)">
+      </div>
+      <button class="btn primary full" id="nf-save">Guardar y elegir cantidad</button>
+      <button class="btn link muted full" id="nf-back">‹ Volver</button>
+    </div>`;
+  const n = (id) => { const v = $(id).value.replace(",", "."); return v === "" ? null : Number(v); };
+  $("#nf-back").addEventListener("click", () => searchLocal($("#sh-q").value.trim()));
+  $("#nf-save").addEventListener("click", async () => {
+    const food = {
+      name: $("#nf-name").value.trim(), kcal_100g: n("#nf-kcal"), protein_100g: n("#nf-p") ?? 0,
+      carbs_100g: n("#nf-c") ?? 0, fat_100g: n("#nf-f") ?? 0, serving_g: n("#nf-sg"),
+      serving_name: $("#nf-sn").value.trim() || null, source: "manual",
+    };
+    if (!food.name || food.kcal_100g == null) return toast("Pon al menos nombre y calorías");
+    const { data, error } = await db.from("foods").insert(food).select("*").single();
+    check(error);
+    showPortion(data);
+  });
+}
+
+// =====================================================================
+// PERFIL (datos para calcular calorías, peso y cerrar sesión)
+// =====================================================================
+let prevView = "hoy";
+const GOALS = [["perder grasa", -400, "Perder grasa (−400 kcal)"], ["mantener", 0, "Mantener"], ["ganar músculo", 250, "Ganar músculo (+250 kcal)"]];
+const ACTIVITY = [[1.2, "Sentado casi todo el día"], [1.375, "De pie a ratos / camino algo"], [1.5, "Bastante activo (trabajo de pie)"], [1.7, "Trabajo físico"]];
+
+function openProfile() {
+  if (currentView !== "perfil") prevView = currentView;
+  history.pushState({ detail: true }, "");
+  openView("perfil");
+}
+
+async function viewPerfil() {
+  setBack(TITLES[prevView] || "Atrás");
+  const el = $("#view-perfil");
+  const [prof, weights] = await Promise.all([
+    db.from("profile").select("*").eq("id", 1).maybeSingle(),
+    db.from("body_metrics").select("date,weight_kg").not("weight_kg", "is", null).order("date"),
+  ]);
+  check(prof.error); check(weights.error);
+  const p = prof.data || {};
+  const wPts = (weights.data || []).map((w) => ({ date: w.date, v: w.weight_kg }));
+  const last = wPts.at(-1), first = wPts[0];
+  const wDelta = wPts.length > 1
+    ? deltaHtml(last.v, first.v, { unit: " kg", higherIsBetter: p.goal === "ganar músculo", suffix: `desde ${shortDate(first.date)}` })
+    : `<span class="when">${last ? niceDate(last.date) : "Registra tu peso abajo"}</span>`;
+
+  el.innerHTML = `
+    ${hero("w", "Peso", last ? `${num(last.v)}<small>kg</small>` : "—", wDelta)}
+    <div class="chart" id="w-chart" style="height:140px"></div>
+    <div class="inline-field" style="margin-top:12px">
+      <label for="w-new">Peso de hoy (kg)</label>
+      <input id="w-new" type="number" step="0.1" inputmode="decimal" placeholder="${last ? num(last.v) : "70,0"}">
+    </div>
+    <button class="btn white full" id="w-save" style="margin-top:12px">Guardar peso</button>
+
+    <h2 class="section-title">Tus datos</h2>
+    <div class="stack">
+      <div class="grid-2">
+        <label class="fld">Año de nacimiento<input id="pf-year" type="number" inputmode="numeric" value="${p.birth_year ?? ""}" placeholder="2004"></label>
+        <label class="fld">Altura (cm)<input id="pf-height" type="number" inputmode="decimal" value="${p.height_cm ?? ""}" placeholder="178"></label>
+      </div>
+      <label class="fld">Sexo
+        <select id="pf-sex"><option value="">—</option><option value="h" ${p.sex === "h" ? "selected" : ""}>Hombre</option><option value="m" ${p.sex === "m" ? "selected" : ""}>Mujer</option></select></label>
+      <label class="fld">Actividad fuera del entreno
+        <select id="pf-act">${ACTIVITY.map(([v, l]) => `<option value="${v}" ${Number(p.activity_factor || 1.375) === v ? "selected" : ""}>${l}</option>`).join("")}</select></label>
+      <label class="fld">Objetivo
+        <select id="pf-goal">${GOALS.map(([g, , l]) => `<option value="${g}" ${(p.goal || "mantener") === g ? "selected" : ""}>${l}</option>`).join("")}</select></label>
+      <label class="fld">Proteína (g por kg de peso)
+        <select id="pf-prot">${[1.4, 1.6, 1.8, 2.0, 2.2].map((v) => `<option value="${v}" ${Number(p.protein_per_kg || 1.8) === v ? "selected" : ""}>${num(v)} g/kg</option>`).join("")}</select></label>
+      <button class="btn primary full" id="pf-save">Guardar</button>
+    </div>
+    <p class="note">Con esto se calcula tu gasto diario (fórmula de Mifflin-St Jeor) y tu objetivo de calorías y proteína. Para quien entrena fuerza y resistencia se suele recomendar 1,6–2,2 g de proteína por kg.</p>
+
+    <button class="btn outline full" id="logout2" style="margin-top:36px">${icon("logout")} Cerrar sesión</button>`;
+
+  lineChart($("#w-chart"), wPts, {
+    empty: "Registra tu peso varios días para ver la evolución",
+    higherIsBetter: p.goal === "ganar músculo",
+    onScrub: (i) => {
+      if (i == null) { $("#w-value").innerHTML = last ? `${num(last.v)}<small>kg</small>` : "—"; $("#w-delta").innerHTML = wDelta; return; }
+      $("#w-value").innerHTML = `${num(wPts[i].v)}<small>kg</small>`;
+      $("#w-delta").innerHTML = `<span class="when">${niceDate(wPts[i].date)}</span>`;
+    },
+  });
+  $("#w-save").addEventListener("click", async () => {
+    const v = Number($("#w-new").value.replace(",", "."));
+    if (!v || v < 30 || v > 250) return toast("Escribe tu peso en kg");
+    const { error } = await db.from("body_metrics").upsert({ date: localISO(), weight_kg: v }, { onConflict: "date" });
+    check(error);
+    toast("Peso guardado");
+    viewPerfil();
+  });
+  $("#pf-save").addEventListener("click", async () => {
+    const goal = $("#pf-goal").value;
+    const val = (id) => { const v = $(id).value.replace(",", "."); return v === "" ? null : Number(v); };
+    const { error } = await db.from("profile").upsert({
+      id: 1, birth_year: val("#pf-year"), height_cm: val("#pf-height"), sex: $("#pf-sex").value || null,
+      activity_factor: Number($("#pf-act").value), goal, kcal_adjust: GOALS.find(([g]) => g === goal)[1],
+      protein_per_kg: Number($("#pf-prot").value),
+    }, { onConflict: "id" });
+    check(error);
+    toast("Perfil guardado");
+  });
+  $("#logout2").addEventListener("click", async () => { if (confirm("¿Cerrar sesión?")) await db.auth.signOut(); });
+}
+
+const VIEWS = { hoy: viewHoy, entrenar: viewEntrenar, carreras: viewCarreras, comida: viewComida, progreso: viewProgreso, perfil: viewPerfil };
 
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});

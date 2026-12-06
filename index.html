@@ -12,7 +12,7 @@
   <link rel="apple-touch-icon" href="icons/icon-180.png">
   <link rel="icon" href="icons/icon-192.png">
   <link rel="manifest" href="manifest.webmanifest">
-  <link rel="stylesheet" href="style.css?v=10">
+  <link rel="stylesheet" href="style.css?v=11">
 </head>
 <body>
   <svg width="0" height="0" style="position:absolute">
@@ -26,6 +26,8 @@
     <symbol id="i-battery" viewBox="0 0 24 24"><rect x="3" y="7" width="16" height="10" rx="2"/><path d="M21 11v2"/></symbol>
     <symbol id="i-wave" viewBox="0 0 24 24"><path d="M2 12c2-4 4-4 6 0s4 4 6 0 4-4 6 0"/></symbol>
     <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></symbol>
+    <symbol id="i-food" viewBox="0 0 24 24"><path d="M7 3v8M4.5 3v5a2.5 2.5 0 0 0 5 0V3M7 11v10M17 21V3c-2.2 0-3.5 2.5-3.5 6s1.3 4 3.5 4"/></symbol>
+    <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.2-4 4.3-6 8-6s6.8 2 8 6"/></symbol>
     <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></symbol>
   </svg>
 
@@ -46,25 +48,29 @@
     <header class="topbar">
       <span class="title" id="view-title">Hoy</span>
       <button id="back" class="back hidden"><svg class="i"><use href="#i-chevron"/></svg><span id="back-label">Progreso</span></button>
-      <button id="logout" class="icon-btn" aria-label="Cerrar sesión"><svg class="i"><use href="#i-logout"/></svg></button>
+      <button id="profile-btn" class="icon-btn" aria-label="Perfil"><svg class="i"><use href="#i-user"/></svg></button>
     </header>
 
     <main id="content">
       <div id="view-hoy" class="view"></div>
       <div id="view-entrenar" class="view hidden"></div>
       <div id="view-carreras" class="view hidden"></div>
+      <div id="view-comida" class="view hidden"></div>
       <div id="view-progreso" class="view hidden"></div>
+      <div id="view-perfil" class="view hidden"></div>
     </main>
 
     <nav class="tabbar">
       <button data-view="hoy" class="active"><svg class="i"><use href="#i-sun"/></svg>Hoy</button>
       <button data-view="entrenar"><svg class="i"><use href="#i-dumbbell"/></svg>Entrenar</button>
       <button data-view="carreras"><svg class="i"><use href="#i-run"/></svg>Carreras</button>
+      <button data-view="comida"><svg class="i"><use href="#i-food"/></svg>Comida</button>
       <button data-view="progreso"><svg class="i"><use href="#i-trend"/></svg>Progreso</button>
     </nav>
   </section>
 
+  <div id="sheet" class="sheet hidden"></div>
   <div id="toast" class="toast hidden"></div>
-  <script type="module" src="app.js?v=10"></script>
+  <script type="module" src="app.js?v=11"></script>
 </body>
 </html>
