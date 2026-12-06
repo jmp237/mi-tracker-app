@@ -246,13 +246,14 @@ async function viewHoy() {
   const today = localISO();
   const monday = mondayOf(today);
 
-  const [cks, gd, runs, wos] = await Promise.all([
+  const [cks, gd, runs, wos, gsleep] = await Promise.all([
     db.from("daily_checkin").select("*").gte("date", addDays(today, -400)).order("date"),
     db.from("garmin_daily").select("*").eq("date", today).maybeSingle(),
     db.from("garmin_activities").select("date,distance_m,duration_s,avg_hr").ilike("type", "%running%").gte("date", monday).order("start_time", { ascending: false }),
     db.from("workouts").select("id").gte("date", monday),
+    db.from("garmin_daily").select("date,sleep_seconds").gte("date", addDays(today, -400)).not("sleep_seconds", "is", null),
   ]);
-  [cks, gd, runs, wos].forEach((r) => check(r.error));
+  [cks, gd, runs, wos, gsleep].forEach((r) => check(r.error));
 
   const all = cks.data || [];
   const todayCk = all.find((c) => c.date === today);
@@ -268,15 +269,36 @@ async function viewHoy() {
     : `<span class="${readinessClass(pToday)}">${readinessText(pToday)}</span>` +
       (pPrev != null ? ` · ${deltaHtml(pToday, pPrev, { decimals: 0, suffix: prevCk.date === addDays(today, -1) ? "vs ayer" : "vs último" })}` : "");
 
-  const pts = all.filter((c) => c.date >= addDays(today, -(hoyRange - 1)) && readiness(c) != null)
-    .map((c) => ({ date: c.date, v: readiness(c) }));
+  // descanso: horas (las del check-in o, si no hay, las del reloj) y calidad 1-5
+  const since = addDays(today, -(hoyRange - 1));
+  const watchHours = Object.fromEntries((gsleep.data || []).filter((r) => r.sleep_seconds).map((r) => [r.date, r.sleep_seconds / 3600]));
+  const byDate = Object.fromEntries(all.map((c) => [c.date, c]));
+  const restDates = [...new Set([...Object.keys(byDate), ...Object.keys(watchHours)])].filter((d) => d >= since).sort();
+  const hoursPts = restDates.map((d) => ({ date: d, v: byDate[d]?.sleep_hours ?? watchHours[d] })).filter((p) => p.v != null).map((p) => ({ ...p, v: Number(p.v) }));
+  const qualPts = restDates.map((d) => ({ date: d, v: byDate[d]?.sleep_quality })).filter((p) => p.v != null);
+  const avg = (pts) => (pts.length ? pts.reduce((s, p) => s + p.v, 0) / pts.length : null);
+  const rangeWord = { 7: "7 días", 30: "1 mes", 90: "3 meses", 365: "1 año" }[hoyRange];
+  const rest = {
+    hours: { pts: hoursPts, fmt: (v) => `${num(v)}<small>h</small>`, avg: avg(hoursPts), avgFmt: (v) => `${num(v)} h` },
+    qual: { pts: qualPts, fmt: (v) => `${v}<small>/5</small>`, avg: avg(qualPts), avgFmt: (v) => `${num(v)}/5` },
+  };
+  const miniTile = (id, label, r) => `
+    <div class="mini">
+      <div class="mini-label">${label}</div>
+      <div class="mini-value" id="${id}-value">${r.pts.length ? r.fmt(r.pts.at(-1).v) : "—"}</div>
+      <div class="mini-sub" id="${id}-sub">${r.avg != null ? `media ${rangeWord}: ${r.avgFmt(r.avg)}` : "sin datos"}</div>
+      <div class="chart mini-chart" id="${id}-chart"></div>
+    </div>`;
 
   const weekKm = (runs.data || []).reduce((s, r) => s + (r.distance_m || 0), 0) / 1000;
   const lastRun = (runs.data || [])[0];
 
   el.innerHTML = `
     ${hero("h", "Preparación", pToday ?? "—", heroDelta)}
-    <div class="chart" id="h-chart"></div>
+    <div class="mini-grid">
+      ${miniTile("rh", "Horas de sueño", rest.hours)}
+      ${miniTile("rq", "Calidad del descanso", rest.qual)}
+    </div>
     ${rangesHtml("h-ranges", [[7, "1S"], [30, "1M"], [90, "3M"], [365, "1A"]], hoyRange)}
 
     <h2 class="section-title">Check-in ${done ? `<button id="ck-edit" class="btn link">Editar</button>` : ""}</h2>
@@ -302,18 +324,18 @@ async function viewHoy() {
 
   renderCheckin(done, g);
 
-  const restore = () => {
-    $("#h-value").textContent = pToday ?? "—";
-    $("#h-delta").innerHTML = heroDelta;
-  };
-  lineChart($("#h-chart"), pts, {
-    empty: "Aquí verás cómo evoluciona tu preparación a medida que hagas check-ins.",
-    onScrub: (i) => {
-      if (i == null) return restore();
-      $("#h-value").textContent = pts[i].v;
-      $("#h-delta").innerHTML = `<span class="${readinessClass(pts[i].v)}">${readinessText(pts[i].v)}</span> <span class="when">${niceDate(pts[i].date)}</span>`;
-    },
-  });
+  for (const [id, r] of [["rh", rest.hours], ["rq", rest.qual]]) {
+    const value = $(`#${id}-value`), sub = $(`#${id}-sub`);
+    const v0 = value.innerHTML, s0 = sub.innerHTML;
+    lineChart($(`#${id}-chart`), r.pts, {
+      empty: "Haz check-ins para ver la evolución",
+      onScrub: (i) => {
+        if (i == null) { value.innerHTML = v0; sub.innerHTML = s0; return; }
+        value.innerHTML = r.fmt(r.pts[i].v);
+        sub.textContent = shortDate(r.pts[i].date);
+      },
+    });
+  }
   bindRanges("h-ranges", (r) => { hoyRange = Number(r); viewHoy(); });
   $("#ck-edit")?.addEventListener("click", () => { editingCheckin = true; viewHoy(); });
 }
