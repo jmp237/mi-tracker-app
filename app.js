@@ -805,7 +805,7 @@ async function renderRunDetail(id) {
       ["Tiempo", fmtTime(r.duration_s)],
       ["Pulso medio", r.avg_hr ? `${r.avg_hr} ppm` : "–"],
       ["Pulso máx.", r.max_hr ? `${r.max_hr} ppm` : "–"],
-      ["Cadencia", r.avg_cadence ? `${num(r.avg_cadence, 0)} ppm` : "–"],
+      ["Cadencia", r.avg_cadence ? `${num(r.avg_cadence, 0)} pasos/min` : "–"],
       ["Zancada", r.stride_cm ? `${num(r.stride_cm / 100, 2)} m` : "–"],
       ["Potencia", r.avg_power ? `${r.avg_power} W` : "–"],
       ["Desnivel +", r.elevation_gain_m ? `${num(r.elevation_gain_m, 0)} m` : "–"],
@@ -832,7 +832,7 @@ async function renderRunDetail(id) {
         const diff = lp - pace;
         return row({
           t: l.d >= 950 && l.d <= 1050 ? `Km ${i + 1}` : `${num(l.d / 1000, 2)} km`,
-          s: `${l.hr ? `${l.hr} ppm` : ""}${l.cad ? ` · ${l.cad} ppm cad.` : ""}${l.up ? ` · +${num(l.up, 0)} m` : ""}`,
+          s: `${l.hr ? `${l.hr} ppm` : ""}${l.cad ? ` · ${l.cad} pasos/min` : ""}${l.up ? ` · +${num(l.up, 0)} m` : ""}`,
           rt: `${fmtPace(lp)} /km`, rClass: Math.abs(diff) < 3 ? "" : diff < 0 ? "up" : "down",
           rs: fmtTime(l.t),
         });
@@ -1346,13 +1346,18 @@ async function searchLocal(text) {
 }
 
 // Open Food Facts: base de datos abierta y gratuita de productos (con marca y código de barras)
+function cleanBrand(b) {
+  const first = (Array.isArray(b) ? b[0] : String(b || "").split(",")[0]) || "";
+  const s = first.replace(/^[a-z]{2}:/, "").replace(/-/g, " ").trim();
+  return s ? s.charAt(0).toUpperCase() + s.slice(1) : null;
+}
 function offToFood(p) {
   const n = p.nutriments || {};
   const kcal = n["energy-kcal_100g"] ?? (n["energy_100g"] ? n["energy_100g"] / 4.184 : null);
   if (kcal == null) return null;
   return {
     barcode: p.code, name: (p.product_name_es || p.product_name || "").trim() || "Producto sin nombre",
-    brand: (p.brands || "").split(",")[0].trim() || null,
+    brand: cleanBrand(p.brands),
     kcal_100g: Math.round(kcal), protein_100g: n.proteins_100g ?? 0, carbs_100g: n.carbohydrates_100g ?? 0,
     fat_100g: n.fat_100g ?? 0, fiber_100g: n.fiber_100g ?? null,
     serving_g: Number(p.serving_quantity) || null, serving_name: p.serving_size || null, source: "openfoodfacts",
@@ -1371,9 +1376,15 @@ async function searchOFF(text) {
       const j = await r.json();
       products = j.product ? [{ ...j.product, code: text }] : [];
     } else {
-      const url = `https://es.openfoodfacts.org/cgi/search.pl?search_terms=${encodeURIComponent(text)}&search_simple=1&action=process&json=1&page_size=25&fields=${fields}`;
-      const r = await fetch(url);
-      products = (await r.json()).products || [];
+      // buscador nuevo de Open Food Facts; si no encuentra nada o falla, probamos el clásico
+      try {
+        const r = await fetch(`https://search.openfoodfacts.org/search?q=${encodeURIComponent(text)}&langs=es&page_size=25&fields=${fields}`);
+        products = r.ok ? (await r.json()).hits || [] : [];
+      } catch { products = []; }
+      if (!products.length) {
+        const r = await fetch(`https://es.openfoodfacts.org/cgi/search.pl?search_terms=${encodeURIComponent(text)}&search_simple=1&action=process&json=1&page_size=25&fields=${fields}`);
+        products = r.ok ? (await r.json()).products || [] : [];
+      }
     }
     const foods = products.map(offToFood).filter(Boolean);
     sheetCtx.off = foods;
