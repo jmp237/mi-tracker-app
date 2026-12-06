@@ -94,7 +94,7 @@ input[type="checkbox"] { width: 22px; height: 22px; accent-color: var(--accent);
   padding: calc(var(--safe-top) + 18px) 20px 14px;
   background: linear-gradient(var(--bg) 70%, rgba(11, 12, 16, 0));
 }
-.topbar .date { font-size: 13px; font-weight: 600; color: var(--muted); text-transform: capitalize; }
+.topbar .date { font-size: 13px; font-weight: 600; color: var(--muted); }
 .topbar h2 { font-size: 32px; font-weight: 800; letter-spacing: -0.035em; line-height: 1.1; }
 #content { padding: 4px 16px calc(var(--safe-bottom) + 100px); max-width: 640px; margin: 0 auto; }
 .view { display: grid; gap: 14px; animation: fade .25s ease; }

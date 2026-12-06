@@ -27,8 +27,9 @@ function mondayOf(iso) {
   d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
   return localISO(d);
 }
+const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 function niceDate(iso) {
-  return new Date(iso + "T12:00:00").toLocaleDateString("es-ES", { weekday: "short", day: "numeric", month: "short" });
+  return cap(new Date(iso + "T12:00:00").toLocaleDateString("es-ES", { weekday: "short", day: "numeric", month: "short" }));
 }
 function pace(seconds, meters) {
   if (!seconds || !meters) return "–";
@@ -83,7 +84,7 @@ function baseOptions(yTitle) {
 async function showApp(session) {
   $("#login").classList.toggle("hidden", !!session);
   $("#main").classList.toggle("hidden", !session);
-  $("#today-label").textContent = new Date().toLocaleDateString("es-ES", { weekday: "long", day: "numeric", month: "long" });
+  $("#today-label").textContent = cap(new Date().toLocaleDateString("es-ES", { weekday: "long", day: "numeric", month: "long" }));
   if (session) await openView(currentView);
 }
 
@@ -460,7 +461,7 @@ function workoutRowHtml(w) {
     <div class="row" style="align-items:flex-start">
       <div class="badge">${icon("dumbbell")}</div>
       <div class="main">
-        <div class="t" style="text-transform:capitalize">${niceDate(w.date)}${w.rpe ? ` <span class="muted" style="font-weight:500">· RPE ${w.rpe}</span>` : ""}</div>
+        <div class="t">${niceDate(w.date)}${w.rpe ? ` <span class="muted" style="font-weight:500">· RPE ${w.rpe}</span>` : ""}</div>
         <div class="s" style="margin-top:2px">${lines.join("<br>") || "Sin series"}</div>
         ${w.notes ? `<div class="s" style="margin-top:4px">📝 ${esc(w.notes)}</div>` : ""}
       </div>
@@ -549,7 +550,7 @@ async function viewCarreras() {
       <div class="hero-num">${(km30 / 1000).toFixed(0)}<small>km</small></div>
       <div class="stats" style="margin-top:14px">
         <div class="stat"><div class="v">${last30.length}</div><div class="l">carreras</div></div>
-        <div class="stat"><div class="v">${pace(sec30, km30)}</div><div class="l">ritmo medio /km</div></div>
+        <div class="stat"><div class="v">${pace(sec30, km30)}</div><div class="l">ritmo /km</div></div>
         <div class="stat"><div class="v">${hm(sec30).replace(" ", "")}</div><div class="l">en total</div></div>
       </div>
     </div>
@@ -564,7 +565,7 @@ async function viewCarreras() {
           <div class="row">
             <div class="badge">${icon("run")}</div>
             <div class="main"><div class="t">${(r.distance_m / 1000).toFixed(2)} km</div>
-              <div class="s" style="text-transform:capitalize">${niceDate(r.date)} · ${hm(r.duration_s)}</div></div>
+              <div class="s">${niceDate(r.date)} · ${hm(r.duration_s)}</div></div>
             <div class="r"><div class="t">${pace(r.duration_s, r.distance_m)}<span class="s"> /km</span></div>
               <div class="s">${r.avg_hr ?? "–"} ppm${r.aerobic_te ? ` · TE ${Number(r.aerobic_te).toFixed(1)}` : ""}</div></div>
           </div>`).join("") || `<div class="empty">Sin carreras todavía.</div>`}
