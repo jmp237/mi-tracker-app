@@ -883,16 +883,130 @@ function openWorkout() {
   openView("entrenar");
 }
 
+// ---------- Mi rutina: tus ejercicios de siempre, autorrellenados con el último entreno ----------
+const USER_EXERCISES = [
+  ["Dominadas con banda", "tirón", 2, false],
+  ["Curl de bíceps", "tirón", 8, false],
+  ["Fondos de tríceps", "empuje", 6, false],
+  ["Dragon flag (progresión)", "core", 5, false],
+];
+const ROUTINE_DEFAULT = ["Dominadas con banda", "Fondos en paralelas", "Remo australiano", "Curl de bíceps",
+  "Dragon flag (progresión)", "Fondos de tríceps", "Plancha"];
+const ROUTINE_KEY = "mi-tracker-rutina";
+let lastSets = {};          // exercise_id → series del último día que lo hiciste
+let editingRoutine = false;
+
+async function ensureUserExercises() {
+  const missing = USER_EXERCISES.filter(([n]) => !exercises.some((e) => e.name === n));
+  if (!missing.length) return;
+  const { error } = await db.from("exercises").upsert(
+    missing.map(([name, family, progression_level, is_isometric]) => ({ name, family, progression_level, is_isometric })),
+    { onConflict: "name", ignoreDuplicates: true });
+  if (!error) await loadExercises(true);
+}
+
+function routineIds() {
+  let ids = null;
+  try { ids = JSON.parse(localStorage.getItem(ROUTINE_KEY) || "null"); } catch { ids = null; }
+  if (!Array.isArray(ids)) ids = ROUTINE_DEFAULT.map((n) => exercises.find((e) => e.name === n)?.id).filter(Boolean);
+  return ids.filter((id) => exById(id));
+}
+const saveRoutine = (ids) => { try { localStorage.setItem(ROUTINE_KEY, JSON.stringify(ids)); } catch {} };
+
+async function loadLastSets() {
+  const { data, error } = await db.from("workout_sets")
+    .select("exercise_id,set_number,reps,seconds,extra_weight_kg,workouts!inner(date)")
+    .gte("workouts.date", addDays(localISO(), -180));
+  check(error);
+  const latest = {};
+  for (const s of data || []) {
+    const d = s.workouts.date, cur = latest[s.exercise_id];
+    if (!cur || d > cur.date) latest[s.exercise_id] = { date: d, sets: [s] };
+    else if (d === cur.date) cur.sets.push(s);
+  }
+  lastSets = {};
+  for (const [id, v] of Object.entries(latest)) {
+    lastSets[id] = { date: v.date, sets: v.sets.sort((a, b) => a.set_number - b.set_number) };
+  }
+}
+
+// series iniciales de un ejercicio: copia del último día (sin marcar) o 3 vacías
+function setsFromLast(id) {
+  const l = lastSets[id];
+  if (!l) return Array.from({ length: 3 }, () => ({ reps: "", seconds: "", kg: "", rpe: "", done: false }));
+  return l.sets.map((s) => ({ reps: s.reps ?? "", seconds: s.seconds ?? "", kg: s.extra_weight_kg ? String(s.extra_weight_kg) : "", rpe: "", done: false }));
+}
+
+function startRoutine() {
+  const ids = routineIds();
+  if (!ids.length) return toast("Tu rutina está vacía: pulsa Editar");
+  draft = { date: localISO(), rpe: "", notes: "", blocks: ids.map((id) => ({ exercise_id: id, sets: setsFromLast(id) })) };
+  saveDraft();
+  viewEntrenar();
+}
+
+function routineHtml() {
+  const ids = routineIds();
+  if (editingRoutine) {
+    return `
+      <div class="routine">
+        <div class="rt-head"><b>Editar mi rutina</b><button class="btn link" id="rt-done">Listo</button></div>
+        ${ids.map((id, i) => `
+          <div class="rt-row">
+            <span>${esc(exById(id).name)}</span>
+            <button data-rt="up" data-i="${i}" ${i === 0 ? "disabled" : ""} aria-label="Subir">↑</button>
+            <button data-rt="down" data-i="${i}" ${i === ids.length - 1 ? "disabled" : ""} aria-label="Bajar">↓</button>
+            <button data-rt="del" data-i="${i}" aria-label="Quitar">✕</button>
+          </div>`).join("")}
+        <select id="rt-add" style="margin-top:10px"><option value="">＋ Añadir a la rutina</option>${exerciseOptions()}</select>
+      </div>`;
+  }
+  return `
+    <div class="routine">
+      <div class="rt-head"><b>Mi rutina</b><button class="btn link muted" id="rt-edit">Editar</button></div>
+      <div class="rt-list">${ids.map((id) => {
+        const l = lastSets[id], ex = exById(id);
+        const v = l ? l.sets.map((s) => (ex.is_isometric ? `${s.seconds}s` : s.reps)).join("·") : "nuevo";
+        return `<span><b>${esc(ex.name)}</b><em>${v}</em></span>`;
+      }).join("")}</div>
+      <button class="btn primary full" id="rt-start">Empezar mi rutina</button>
+      <p class="note">Se rellena con las series y repeticiones de tu último día. Marca cada serie con ✓ al hacerla y cambia solo lo que varíe.</p>
+    </div>`;
+}
+
+function bindRoutine() {
+  $("#rt-start")?.addEventListener("click", startRoutine);
+  $("#rt-edit")?.addEventListener("click", () => { editingRoutine = true; viewEntrenar(); });
+  $("#rt-done")?.addEventListener("click", () => { editingRoutine = false; viewEntrenar(); });
+  $("#rt-add")?.addEventListener("change", (e) => {
+    const id = Number(e.target.value);
+    if (!id) return;
+    const ids = routineIds();
+    if (!ids.includes(id)) ids.push(id);
+    saveRoutine(ids); viewEntrenar();
+  });
+  document.querySelectorAll("[data-rt]").forEach((b) => b.addEventListener("click", () => {
+    const ids = routineIds(), i = Number(b.dataset.i);
+    if (b.dataset.rt === "del") ids.splice(i, 1);
+    else { const j = b.dataset.rt === "up" ? i - 1 : i + 1; [ids[i], ids[j]] = [ids[j], ids[i]]; }
+    saveRoutine(ids); viewEntrenar();
+  }));
+}
+
 async function viewEntrenar() {
   setBack("Calistenia");
   await loadExercises();
+  await ensureUserExercises().catch(console.error);
+  await loadLastSets().catch(console.error);
   const el = $("#view-entrenar");
 
   el.innerHTML = `
     <h2 class="section-title" style="margin-top:6px">Nuevo entreno <button id="wo-reset" class="btn link muted">Descartar</button></h2>
+    ${draft.blocks.length ? "" : routineHtml()}
     <div class="stack" style="margin-top:8px">
       <input type="date" id="wo-date" value="${draft.date}">
     </div>
+    <div id="wo-progress" class="wo-progress"></div>
     <div id="blocks"></div>
     <select id="add-ex" style="margin-top:14px"><option value="">＋ Añadir ejercicio</option>${exerciseOptions()}</select>
     <div id="wo-finish" class="stack" style="margin-top:14px">
@@ -915,13 +1029,14 @@ async function viewEntrenar() {
     </div>`;
 
   renderBlocks();
+  bindRoutine();
 
   $("#wo-date").addEventListener("change", (e) => { draft.date = e.target.value; saveDraft(); });
   $("#wo-rpe").addEventListener("change", (e) => { draft.rpe = e.target.value; saveDraft(); });
   $("#wo-notes").addEventListener("input", (e) => { draft.notes = e.target.value; saveDraft(); });
   $("#add-ex").addEventListener("change", (e) => {
     if (!e.target.value) return;
-    draft.blocks.push({ exercise_id: Number(e.target.value), sets: [{ reps: "", seconds: "", kg: "", rpe: "" }] });
+    draft.blocks.push({ exercise_id: Number(e.target.value), sets: setsFromLast(Number(e.target.value)) });
     e.target.value = "";
     saveDraft();
     renderBlocks();
@@ -944,10 +1059,11 @@ function renderBlocks() {
           <b>${esc(ex?.name || "¿?")}<span class="fam">${esc(cap(ex?.family || ""))}${iso ? " · isométrico" : ""}</span></b>
           <button class="btn link muted" data-act="del-block" data-b="${bi}">Quitar</button>
         </div>
-        <div class="set-row set-head"><span>#</span><span>${iso ? "Seg" : "Reps"}</span><span>Lastre kg</span><span>RPE</span><span></span></div>
+        ${lastSets[b.exercise_id] ? `<div class="last-hint">Último día (${shortDate(lastSets[b.exercise_id].date)}): ${lastSets[b.exercise_id].sets.map((x) => (iso ? x.seconds + " s" : x.reps) + (x.extra_weight_kg ? ` +${x.extra_weight_kg} kg` : "")).join(" · ")}</div>` : ""}
+        <div class="set-row set-head"><span>✓</span><span>${iso ? "Seg" : "Reps"}</span><span>Lastre kg</span><span>RPE</span><span></span></div>
         ${b.sets.map((s, si) => `
-          <div class="set-row">
-            <span class="n">${si + 1}</span>
+          <div class="set-row ${s.done ? "done" : ""}">
+            <button class="tick ${s.done ? "on" : ""}" data-act="tick" data-b="${bi}" data-s="${si}" aria-label="Serie hecha">${s.done ? "✓" : si + 1}</button>
             <input type="number" inputmode="numeric" min="0" data-b="${bi}" data-s="${si}" data-f="${iso ? "seconds" : "reps"}" value="${esc(iso ? s.seconds : s.reps)}">
             <input type="number" inputmode="decimal" step="0.5" data-b="${bi}" data-s="${si}" data-f="kg" value="${esc(s.kg)}" placeholder="0">
             <input type="number" inputmode="numeric" min="1" max="10" data-b="${bi}" data-s="${si}" data-f="rpe" value="${esc(s.rpe)}">
@@ -958,6 +1074,10 @@ function renderBlocks() {
   }).join("");
   $("#wo-finish").classList.toggle("hidden", !draft.blocks.length);
   $("#wo-reset").classList.toggle("hidden", !draft.blocks.length);
+  const all = draft.blocks.reduce((n, b) => n + b.sets.length, 0);
+  const done = draft.blocks.reduce((n, b) => n + b.sets.filter((x) => x.done).length, 0);
+  const prog = $("#wo-progress");
+  if (prog) prog.innerHTML = all ? `<span>${done} de ${all} series hechas</span><div class="kbar"><span style="width:${(done / all) * 100}%"></span></div>` : "";
 
   wrap.oninput = (e) => {
     const i = e.target.dataset;
@@ -969,9 +1089,12 @@ function renderBlocks() {
     const t = e.target.closest("[data-act]");
     if (!t) return;
     const bi = Number(t.dataset.b);
-    if (t.dataset.act === "add-set") {
+    if (t.dataset.act === "tick") {
+      const st = draft.blocks[bi].sets[Number(t.dataset.s)];
+      st.done = !st.done;
+    } else if (t.dataset.act === "add-set") {
       const sets = draft.blocks[bi].sets;
-      sets.push({ ...(sets[sets.length - 1] || { reps: "", seconds: "", kg: "", rpe: "" }) });
+      sets.push({ ...(sets[sets.length - 1] || { reps: "", seconds: "", kg: "", rpe: "" }), done: false });
     } else if (t.dataset.act === "del-set") {
       draft.blocks[bi].sets.splice(Number(t.dataset.s), 1);
       if (!draft.blocks[bi].sets.length) draft.blocks.splice(bi, 1);
@@ -1005,9 +1128,11 @@ function workoutRowHtml(w) {
 
 async function saveWorkout() {
   const sets = [];
+  const ticked = draft.blocks.some((b) => b.sets.some((s) => s.done));
   draft.blocks.forEach((b) => {
     const iso = exById(b.exercise_id)?.is_isometric;
     b.sets.forEach((s) => {
+      if (ticked && !s.done) return;
       const main = Number(iso ? s.seconds : s.reps);
       if (!main) return;
       sets.push({
