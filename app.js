@@ -441,17 +441,24 @@ function recoHtml(r) {
   const [cls, ic, kindName] = RECO_THEME[r.kind] || RECO_THEME.easy;
   const stats = recoStats(r);
   const pi = PHASES.findIndex(([k]) => k === r.phaseKey);
+  const ROW_LABEL = { "ritmo /km": ["Ritmo", " /km"], zona: ["Zona", ""], contenido: ["Trabajo", ""] };
+  const rows = stats ? stats.slice(1).map(([v, l]) => { const [lab, suf] = ROW_LABEL[l] || [cap(l), ""]; return [lab, v + suf]; }) : [];
   return `
+    <h2 class="section-title reco-h">Entreno de hoy <span class="reco-state ${r.state[0]}"><i></i>${r.state[1]}</span></h2>
     <div class="reco ${cls}">
-      <div class="reco-top">
-        <div class="reco-ic">${icon(ic)}</div>
-        <div class="reco-head"><div class="reco-label">Entreno de hoy · ${kindName}</div><div class="reco-title">${r.title}</div></div>
-        <span class="reco-state ${r.state[0]}">${r.state[1]}</span>
+      <div class="rc-body">
+        <div class="rc-badge">
+          <div class="rc-ic">${icon(ic)}</div>
+          ${stats ? `<b>${stats[0][0]}</b><span>${stats[0][1]}</span>` : `<span class="rc-kind">${kindName}</span>`}
+        </div>
+        <div class="rc-right">
+          <div class="rc-title">${r.title}</div>
+          ${rows.length ? rows.map(([l, v]) => `<div class="rc-row"><span>${l}</span><b>${v}</b></div>`).join("")
+            : `<div class="rc-detail">${r.detail}</div>`}
+        </div>
       </div>
-      ${stats ? `<div class="reco-stats">${stats.map(([v, l]) => `<div><b>${v}</b><span>${l}</span></div>`).join("")}</div>`
-        : `<div class="reco-detail">${r.detail}</div>`}
       ${r.alt ? `<p class="reco-alt">${r.alt}</p>` : ""}
-      ${r.tip ? `<p class="reco-tip"><b>!</b>${r.tip}</p>` : ""}
+      ${r.tip ? `<p class="reco-tip"><i></i>${r.tip}</p>` : ""}
       ${pi >= 0 ? `
         <div class="phase">${PHASES.map(([k, l], i) => `<div class="${i < pi ? "past" : i === pi ? "now" : ""}"><i></i><span>${l}</span></div>`).join("")}</div>
         <div class="phase-cap">${r.label}</div>` : ""}
