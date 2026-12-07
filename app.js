@@ -408,7 +408,7 @@ function recommendToday({ today, ck, g, runs, wos, daily, race }) {
   const ztot = z.reduce((s, x) => s + x, 0);
   const easyPct = ztot ? Math.round(((z[0] + z[1]) / ztot) * 100) : null;
   const tip = easyPct != null && easyPct < 60 && (r.kind === "easy" || r.kind === "long")
-    ? `Último mes: solo el ${easyPct} % de tu tiempo corriendo fue suave (Z1–Z2). Para maratón lo ideal es ~80 %: frena aunque te cueste.` : "";
+    ? `Solo el ${easyPct} % de tu carrera fue suave el último mes (ideal ~80 %): frena.` : "";
 
   const missing = [];
   if (!ck?.energy) missing.push("haz el check-in");
@@ -418,16 +418,19 @@ function recommendToday({ today, ck, g, runs, wos, daily, race }) {
 
 function recoHtml(r) {
   const dot = (w) => (w >= 2 ? "down" : w === 1 ? "warn" : "up");
+  const more = r.why || r.sig.length || r.missing.length;
   return `
     <div class="reco">
       <div class="reco-top"><span class="reco-label">${r.label}</span><span class="reco-state ${r.state[0]}">${r.state[1]}</span></div>
       <div class="reco-title">${r.title}</div>
       <div class="reco-detail">${r.detail}</div>
-      ${r.why ? `<p class="reco-why">${r.why}</p>` : ""}
       ${r.alt ? `<p class="reco-alt">${r.alt}</p>` : ""}
       ${r.tip ? `<p class="reco-tip">${r.tip}</p>` : ""}
-      ${r.sig.length ? `<div class="reco-sig">${r.sig.map((s) => `<span><i class="${dot(s.w)}"></i>${s.t}</span>`).join("")}</div>` : ""}
-      ${r.missing.length ? `<p class="reco-missing">Para afinarla: ${r.missing.join(" y ")}.</p>` : ""}
+      ${more ? `<details class="reco-more"><summary>Por qué</summary>
+        ${r.why ? `<p class="reco-why">${r.why}</p>` : ""}
+        ${r.sig.length ? `<div class="reco-sig">${r.sig.map((s) => `<span><i class="${dot(s.w)}"></i>${s.t}</span>`).join("")}</div>` : ""}
+        ${r.missing.length ? `<p class="reco-why">Para afinarla: ${r.missing.join(" y ")}.</p>` : ""}
+      </details>` : ""}
     </div>`;
 }
 
@@ -506,6 +509,7 @@ async function viewHoy() {
       <div class="fs-kcal">${fmtKcal(ate.kcal)}<small>${target.target ? ` / ${fmtKcal(target.target)}` : ""} kcal</small></div>
       <div class="fs-left">${left == null ? `<span class="when">Rellena tu perfil para ver tu objetivo</span>`
         : left >= 0 ? `<span class="up">Te quedan ${fmtKcal(left)} kcal</span>` : `<span class="down">Te pasas ${fmtKcal(-left)} kcal</span>`}</div>
+      ${kcalBar(ate.kcal, target.target)}
       ${macroBars(ate, target)}
     </div>
 
@@ -1169,8 +1173,8 @@ async function renderExerciseList(stats) {
         const spark = dates.slice(-8).map((d) => days[d].best);
         const diff = prevBest == null ? 0 : lastBest - prevBest;
         return `
-          <button class="tile" data-ex="${e.id}">
-            <div class="tile-name">${esc(e.name)}</div>
+          <button class="tile fam-${(e.family || "").normalize("NFD").replace(/[̀-ͯ]/g, "")}" data-ex="${e.id}">
+            <div class="tile-name"><i></i>${esc(e.name)}</div>
             <div class="tile-value">${lastBest}<small>${u.short.trim()}</small></div>
             <div class="tile-delta ${diff > 0 ? "up" : diff < 0 ? "down" : ""}">${prevBest == null ? "Mejor serie" : `${diff > 0 ? "▲ +" : diff < 0 ? "▼ −" : "= "}${Math.abs(diff)}`}</div>
             <div class="tile-spark">${sparkline(spark, true)}</div>
@@ -1341,16 +1345,23 @@ const macroOf = (food, grams) => ({
 });
 const sumMacros = (list) => list.reduce((a, m) => ({ kcal: a.kcal + m.kcal, p: a.p + m.p, c: a.c + m.c, f: a.f + m.f }), { kcal: 0, p: 0, c: 0, f: 0 });
 const fmtKcal = (v) => Math.round(v).toLocaleString("es-ES");
+const kcalBar = (kcal, target) => target
+  ? `<div class="kbar"><span class="${kcal > target ? "over" : ""}" style="width:${Math.min(100, (kcal / target) * 100)}%"></span></div>` : "";
+
 function macroBars(tot, t) {
-  const bar = (label, val, goal) => {
+  const bar = (key, label, val, goal) => {
     const pct = goal ? Math.min(100, (val / goal) * 100) : 0;
+    const left = goal ? goal - val : null;
     return `
-      <div class="mbar">
-        <div class="mbar-top"><span>${label}</span><b>${num(val, 0)}${goal ? `<em> / ${num(goal, 0)} g</em>` : " g"}</b></div>
-        <div class="mbar-track"><span style="width:${pct}%" class="${goal && val >= goal * 0.95 ? "done" : ""}"></span></div>
+      <div class="mbar m-${key}">
+        <div class="mbar-top"><span><i></i>${label}</span>
+          <b>${num(val, 0)}${goal ? `<em> / ${num(goal, 0)} g</em>` : " g"}</b></div>
+        <div class="mbar-track"><span style="width:${pct}%"></span></div>
+        ${goal ? `<div class="mbar-left">${left > 0.5 ? `faltan ${num(left, 0)} g` : "objetivo cumplido ✓"}</div>` : ""}
       </div>`;
   };
-  return `<div class="macros">${bar("Proteína", tot.p, t.protein)}${bar("Carbohidratos", tot.c, t.carbs)}${bar("Grasa", tot.f, t.fat)}</div>`;
+  return `<div class="macros">${bar("p", "Proteína", tot.p, t.protein)}${bar("c", "Carbohidratos", tot.c, t.carbs)}${bar("f", "Grasa", tot.f, t.fat)}</div>
+    ${t.macroEstimated ? `<p class="note">Objetivos orientativos para 70 kg: pon tu peso en Perfil para ajustarlos.</p>` : ""}`;
 }
 
 /**
@@ -1387,10 +1398,13 @@ async function dayTarget(date) {
   const cali = (wos.data || []).filter((x) => !x.garmin_activity_id).length * CALI_KCAL;
   const adjust = p.kcal_adjust || 0;
   const target = base ? base + exercise + cali + adjust : null;
-  const protein = w ? w * (p.protein_per_kg || 1.8) : null;
-  const fat = w ? w * 0.9 : null;
-  const carbs = target && protein && fat ? Math.max(0, (target - protein * 4 - fat * 9) / 4) : null;
-  return { profile: p, weight: w, bmr, bmrSource, factor, base, exercise, cali, adjust, target, protein, fat, carbs, acts: actList };
+  // sin peso registrado se usa 70 kg para poder enseñar un objetivo orientativo
+  const wEff = w || 70;
+  const protein = wEff * (p.protein_per_kg || 1.8);
+  const fat = wEff * 0.9;
+  const carbs = target ? Math.max(0, (target - protein * 4 - fat * 9) / 4) : wEff * 5; // 5 g/kg: corredor de fondo
+  const macroEstimated = !w;
+  return { profile: p, weight: w, macroEstimated, bmr, bmrSource, factor, base, exercise, cali, adjust, target, protein, fat, carbs, acts: actList };
 }
 
 async function viewComida() {
@@ -1447,6 +1461,7 @@ async function viewComida() {
       <button id="fd-next" aria-label="Día siguiente" class="flip" ${day >= today ? "disabled" : ""}>${icon("chevron")}</button>
     </div>
     ${hero("f", `Calorías · ${dayLabel}`, `${fmtKcal(tot.kcal)}<small>kcal</small>`, heroDelta)}
+    ${kcalBar(tot.kcal, t.target)}
 
     ${macroBars(tot, t)}
 
@@ -1454,7 +1469,7 @@ async function viewComida() {
       const list = items.filter((m) => (m.meal_type || "snack") === key);
       const k = sumMacros(list).kcal;
       return `
-        <h2 class="section-title meal-title">${label}<span class="muted">${list.length ? `${fmtKcal(k)} kcal` : ""}</span>
+        <h2 class="section-title meal-title"><i class="meal-dot md-${key}"></i>${label}<span class="muted">${list.length ? `${fmtKcal(k)} kcal` : ""}</span>
           <button class="btn link add-food" data-meal="${key}">+ Añadir</button></h2>
         <div class="rows">
           ${list.map((m) => row({
