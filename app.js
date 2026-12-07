@@ -413,24 +413,83 @@ function recommendToday({ today, ck, g, runs, wos, daily, race }) {
   const missing = [];
   if (!ck?.energy) missing.push("haz el check-in");
   if (!g.sleep_seconds) missing.push("duerme con el reloj puesto (sueño, HRV y pulso en reposo)");
-  return { ...r, label, state, sig: sig.sort((a, b) => b.w - a.w), tip, missing };
+  return { ...r, label, phaseKey: phase.key, state, sig: sig.sort((a, b) => b.w - a.w), tip, missing };
+}
+
+// tema (color + icono) de cada tipo de entreno
+const RECO_THEME = {
+  easy: ["t-easy", "run", "Suave"], long: ["t-long", "run", "Tirada larga"], hard: ["t-hard", "trend", "Calidad"],
+  cali: ["t-cali", "dumbbell", "Fuerza"], rest: ["t-rest", "moon", "Recuperación"], done: ["t-rest", "sun", "Hecho"],
+  race: ["t-easy", "run", "Carrera"],
+};
+const PHASES = [["base", "Base"], ["build", "Constr."], ["specific", "Específica"], ["taper", "Afinado"], ["raceweek", "Carrera"]];
+
+// saca 2-3 cifras grandes del texto del plan cuando es un rodaje
+function recoStats(r) {
+  let m = r.detail.match(/^(\d+(?:–\d+)?) km a ([\d:]+–[\d:]+) \/km$/);
+  if (m) return [[m[1], "km"], [m[2], "ritmo /km"], [r.kind === "long" ? "Z2" : "Z1–Z2", "zona"]];
+  m = r.detail.match(/^(\d+–\d+) min (?:a |muy suave \()([\d:]+–[\d:]+) \/km\)?$/);
+  if (m) return [[m[1], "min"], [m[2], "ritmo /km"], ["Z1–Z2", "zona"]];
+  m = r.detail.match(/^(\d+–\d+) min · (.+)$/);
+  if (m) return [[m[1], "min"], [cap(m[2]), "contenido"]];
+  return null;
 }
 
 function recoHtml(r) {
   const dot = (w) => (w >= 2 ? "down" : w === 1 ? "warn" : "up");
   const more = r.why || r.sig.length || r.missing.length;
+  const [cls, ic, kindName] = RECO_THEME[r.kind] || RECO_THEME.easy;
+  const stats = recoStats(r);
+  const pi = PHASES.findIndex(([k]) => k === r.phaseKey);
   return `
-    <div class="reco">
-      <div class="reco-top"><span class="reco-label">${r.label}</span><span class="reco-state ${r.state[0]}">${r.state[1]}</span></div>
-      <div class="reco-title">${r.title}</div>
-      <div class="reco-detail">${r.detail}</div>
+    <div class="reco ${cls}">
+      <div class="reco-top">
+        <div class="reco-ic">${icon(ic)}</div>
+        <div class="reco-head"><div class="reco-label">Entreno de hoy · ${kindName}</div><div class="reco-title">${r.title}</div></div>
+        <span class="reco-state ${r.state[0]}">${r.state[1]}</span>
+      </div>
+      ${stats ? `<div class="reco-stats">${stats.map(([v, l]) => `<div><b>${v}</b><span>${l}</span></div>`).join("")}</div>`
+        : `<div class="reco-detail">${r.detail}</div>`}
       ${r.alt ? `<p class="reco-alt">${r.alt}</p>` : ""}
-      ${r.tip ? `<p class="reco-tip">${r.tip}</p>` : ""}
-      ${more ? `<details class="reco-more"><summary>Por qué</summary>
+      ${r.tip ? `<p class="reco-tip"><b>!</b>${r.tip}</p>` : ""}
+      ${pi >= 0 ? `
+        <div class="phase">${PHASES.map(([k, l], i) => `<div class="${i < pi ? "past" : i === pi ? "now" : ""}"><i></i><span>${l}</span></div>`).join("")}</div>
+        <div class="phase-cap">${r.label}</div>` : ""}
+      ${more ? `<details class="reco-more"><summary>Por qué te lo recomiendo</summary>
         ${r.why ? `<p class="reco-why">${r.why}</p>` : ""}
         ${r.sig.length ? `<div class="reco-sig">${r.sig.map((s) => `<span><i class="${dot(s.w)}"></i>${s.t}</span>`).join("")}</div>` : ""}
         ${r.missing.length ? `<p class="reco-why">Para afinarla: ${r.missing.join(" y ")}.</p>` : ""}
       </details>` : ""}
+    </div>`;
+}
+
+// tarjeta de comida de Hoy: anillo de calorías + macros compactas
+function foodCardHtml(ate, t) {
+  const R = 46, C = 2 * Math.PI * R;
+  const pct = t.target ? Math.min(1, ate.kcal / t.target) : 0;
+  const over = t.target && ate.kcal > t.target;
+  const left = t.target ? t.target - ate.kcal : null;
+  const mini = (k, label, v, goal) => `
+    <div class="fm m-${k}">
+      <div class="fm-top"><span><i></i>${label}</span><b>${num(v, 0)}<em>${goal ? ` / ${num(goal, 0)} g` : " g"}</em></b></div>
+      <div class="fm-track"><span style="width:${goal ? Math.min(100, (v / goal) * 100) : 0}%"></span></div>
+    </div>`;
+  return `
+    <div class="food-card" id="h-food-sum">
+      <div class="fc-ring">
+        <svg viewBox="0 0 110 110">
+          <defs><linearGradient id="fc-g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#7ef0b0"/><stop offset="1" stop-color="#1fa860"/></linearGradient></defs>
+          <circle cx="55" cy="55" r="${R}" fill="none" stroke="#1f1f22" stroke-width="10"/>
+          <circle cx="55" cy="55" r="${R}" fill="none" stroke="${over ? "var(--down)" : "url(#fc-g)"}" stroke-width="10" stroke-linecap="round"
+            stroke-dasharray="${C}" stroke-dashoffset="${C * (1 - pct)}" transform="rotate(-90 55 55)"/>
+        </svg>
+        <div class="fc-center"><b>${fmtKcal(ate.kcal)}</b><span>${t.target ? `de ${fmtKcal(t.target)}` : "kcal"}</span></div>
+      </div>
+      <div class="fc-right">
+        <div class="fc-left">${left == null ? `<span class="when">Rellena tu perfil</span>`
+          : left >= 0 ? `<b class="up">${fmtKcal(left)}</b> kcal por comer` : `<b class="down">+${fmtKcal(-left)}</b> kcal de más`}</div>
+        ${mini("p", "Proteína", ate.p, t.protein)}${mini("c", "Carbos", ate.c, t.carbs)}${mini("f", "Grasa", ate.f, t.fat)}
+      </div>
     </div>`;
 }
 
@@ -505,13 +564,7 @@ async function viewHoy() {
     ${recoHtml(reco)}
 
     <h2 class="section-title">Comida hoy <button id="h-food" class="btn link">Ver todo ›</button></h2>
-    <div class="food-sum" id="h-food-sum">
-      <div class="fs-kcal">${fmtKcal(ate.kcal)}<small>${target.target ? ` / ${fmtKcal(target.target)}` : ""} kcal</small></div>
-      <div class="fs-left">${left == null ? `<span class="when">Rellena tu perfil para ver tu objetivo</span>`
-        : left >= 0 ? `<span class="up">Te quedan ${fmtKcal(left)} kcal</span>` : `<span class="down">Te pasas ${fmtKcal(-left)} kcal</span>`}</div>
-      ${kcalBar(ate.kcal, target.target)}
-      ${macroBars(ate, target)}
-    </div>
+    ${foodCardHtml(ate, target)}
 
     <h2 class="section-title">Descanso</h2>
     <div class="mini-grid">

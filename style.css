@@ -215,28 +215,79 @@ input[type="checkbox"] { width: 22px; height: 22px; -webkit-appearance: checkbox
 .mini-grid.top .mini-value small { font-size: 18px; }
 .mini-grid.top .chart.mini-chart { height: 80px; }
 
-/* ---------- Hoy: recomendación de entreno ---------- */
-.reco { padding: 8px 0 14px; border-bottom: 1px solid var(--divider); }
-.reco-top { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
-.reco-label { font-size: 13px; color: var(--muted); font-weight: 500; }
-.reco-state { font-size: 11px; font-weight: 700; padding: 3px 9px; border-radius: 999px; white-space: nowrap; }
-.reco-state.up { color: var(--up); background: rgba(47, 214, 123, .12); }
-.reco-state.warn { color: var(--warn); background: rgba(255, 192, 67, .12); }
-.reco-state.down { color: var(--down); background: rgba(255, 90, 79, .12); }
-.reco-title { font-size: 26px; font-weight: 700; letter-spacing: -0.03em; line-height: 1.15; margin-top: 4px; }
-.reco-detail { font-size: 15px; font-weight: 600; margin-top: 2px; line-height: 1.35; color: var(--up); }
-.reco-why, .reco-alt, .reco-tip { font-size: 13px; line-height: 1.4; margin-top: 6px; color: var(--muted); }
-.reco-alt { color: var(--text); }
-.reco-tip { color: var(--warn); }
-.reco-more { margin-top: 6px; }
+/* ---------- Hoy: tarjeta de entreno recomendado ---------- */
+.reco {
+  --tc: var(--up);
+  margin-top: 8px; padding: 16px; border-radius: 22px;
+  background:
+    radial-gradient(120% 90% at 0% 0%, color-mix(in srgb, var(--tc) 22%, transparent), transparent 60%),
+    linear-gradient(180deg, #111113, #0a0a0b);
+  border: 1px solid color-mix(in srgb, var(--tc) 22%, #1c1c1e);
+}
+.t-easy { --tc: var(--up); } .t-long { --tc: var(--c-fat); } .t-hard { --tc: var(--c-carb); }
+.t-cali { --tc: var(--c-prot); } .t-rest { --tc: #8e9bb5; }
+.reco-top { display: flex; align-items: center; gap: 12px; }
+.reco-ic {
+  width: 44px; height: 44px; border-radius: 14px; flex: none; display: grid; place-items: center;
+  background: color-mix(in srgb, var(--tc) 20%, transparent); color: var(--tc);
+}
+.reco-ic svg.i { width: 24px; height: 24px; }
+.reco-head { flex: 1; min-width: 0; }
+.reco-label { font-size: 12px; color: var(--muted); font-weight: 600; }
+.reco-title { font-size: 24px; font-weight: 800; letter-spacing: -0.03em; line-height: 1.15; }
+.reco-state { font-size: 11px; font-weight: 700; padding: 4px 9px; border-radius: 999px; white-space: nowrap; align-self: flex-start; }
+.reco-state.up { color: var(--up); background: rgba(47, 214, 123, .14); }
+.reco-state.warn { color: var(--warn); background: rgba(255, 192, 67, .14); }
+.reco-state.down { color: var(--down); background: rgba(255, 90, 79, .14); }
+.reco-stats { display: flex; gap: 8px; margin-top: 14px; }
+.reco-stats > div { flex: 1; min-width: 0; background: rgba(255,255,255,.04); border-radius: 14px; padding: 10px 10px 8px; }
+.reco-stats > div:nth-child(2) { flex: 1.6; }
+.reco-stats b { display: block; font-size: 20px; font-weight: 800; letter-spacing: -0.02em; color: var(--tc); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.reco-stats span { font-size: 11px; color: var(--muted); font-weight: 600; }
+.reco-detail { margin-top: 12px; font-size: 15px; font-weight: 600; line-height: 1.4; background: rgba(255,255,255,.04); border-radius: 14px; padding: 10px 12px; border-left: 3px solid var(--tc); }
+.reco-alt, .reco-why { font-size: 13px; line-height: 1.4; margin-top: 10px; color: var(--muted); }
+.reco-alt { color: #d1d1d6; }
+.reco-tip { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; line-height: 1.35; margin-top: 10px; color: var(--warn); background: rgba(255, 192, 67, .08); border-radius: 12px; padding: 8px 10px; }
+.reco-tip b { flex: none; width: 18px; height: 18px; border-radius: 50%; background: var(--warn); color: #000; font-size: 12px; display: grid; place-items: center; margin-top: 1px; }
+.phase { display: flex; gap: 4px; margin-top: 14px; }
+.phase > div { flex: 1; min-width: 0; }
+.phase i { display: block; height: 5px; border-radius: 3px; background: #2c2c2e; }
+.phase .past i { background: color-mix(in srgb, var(--tc) 45%, #2c2c2e); }
+.phase .now i { background: var(--tc); box-shadow: 0 0 10px color-mix(in srgb, var(--tc) 60%, transparent); }
+.phase span { display: block; font-size: 10px; color: var(--faint); font-weight: 600; margin-top: 4px; text-align: center; }
+.phase .now span { color: var(--text); }
+.phase-cap { font-size: 12px; color: var(--muted); margin-top: 6px; text-align: center; }
+.reco-more { margin-top: 10px; border-top: 1px solid rgba(255,255,255,.06); padding-top: 8px; }
 .reco-more summary { font-size: 13px; font-weight: 600; color: var(--muted); cursor: pointer; list-style: none; }
 .reco-more summary::-webkit-details-marker { display: none; }
 .reco-more summary::after { content: " ›"; }
 .reco-more[open] summary::after { content: " ⌄"; }
 .reco-sig { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
-.reco-sig span { font-size: 12px; background: var(--field); border-radius: 999px; padding: 4px 9px; color: var(--text); }
+.reco-sig span { font-size: 12px; background: rgba(255,255,255,.06); border-radius: 999px; padding: 4px 9px; color: var(--text); }
 .reco-sig i { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 6px; vertical-align: 1px; }
 .reco-sig i.up { background: var(--up); } .reco-sig i.warn { background: var(--warn); } .reco-sig i.down { background: var(--down); }
+
+/* ---------- Hoy: tarjeta de comida ---------- */
+.food-card {
+  display: flex; gap: 16px; align-items: center; cursor: pointer;
+  padding: 16px; border-radius: 22px; background: linear-gradient(180deg, #111113, #0a0a0b); border: 1px solid #1c1c1e;
+}
+.food-card:active { transform: scale(.99); }
+.fc-ring { position: relative; width: 112px; height: 112px; flex: none; }
+.fc-ring svg { width: 100%; height: 100%; }
+.fc-ring circle { transition: stroke-dashoffset .6s ease; }
+.fc-center { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; }
+.fc-center b { font-size: 24px; font-weight: 800; letter-spacing: -0.03em; line-height: 1; }
+.fc-center span { font-size: 11px; color: var(--muted); font-weight: 600; margin-top: 3px; }
+.fc-right { flex: 1; min-width: 0; display: grid; gap: 9px; }
+.fc-left { font-size: 13px; color: var(--muted); }
+.fc-left b { font-size: 17px; font-weight: 800; }
+.fm-top { display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 4px; }
+.fm-top span { color: var(--muted); font-weight: 600; }
+.fm-top i { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--mc); margin-right: 5px; vertical-align: 1px; }
+.fm-top b { font-weight: 700; } .fm-top em { font-style: normal; color: var(--muted); font-weight: 500; }
+.fm-track { height: 6px; background: #1f1f22; border-radius: 3px; overflow: hidden; }
+.fm-track span { display: block; height: 100%; background: var(--mc); border-radius: 3px; }
 
 /* ---------- Calistenia: recuadros de ejercicios ---------- */
 .tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 4px; }
