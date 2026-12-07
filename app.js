@@ -1023,33 +1023,30 @@ function weekPlanHtml(kind, done, today) {
   const daysDone = (d) => kind === "run" ? (done[d]?.runs || []) : (done[d]?.wos || []);
   const doneKm = Object.entries(done).filter(([d]) => d >= mon && d <= sun).reduce((s, [, v]) => s + (v.runs || []).reduce((a, x) => a + (x.distance_m || 0) / 1000, 0), 0);
   const doneN = Object.entries(done).filter(([d]) => d >= mon && d <= sun).reduce((s, [, v]) => s + (kind === "run" ? v.runs.length : v.wos.length), 0);
-  const head = `<h2 class="section-title tight">Plan de la semana <button class="btn link wp-cal">Calendario ›</button></h2>`;
-  if (!items.length) return `${head}<p class="note" style="margin-top:4px">${kind === "run" ? "No hay carreras planificadas esta semana." : "No hay sesiones de fuerza planificadas esta semana."} Importa un plan de Claude desde Perfil.</p>`;
-  const planKm = items.reduce((s, x) => s + (x.km || 0), 0);
-  const planSets = items.reduce((s, x) => s + (x.sets || 0), 0);
-  const pct = kind === "run" ? (planKm ? Math.min(100, (doneKm / planKm) * 100) : 0) : Math.min(100, (doneN / items.length) * 100);
-  const sub = (s) => kind === "run" ? (norm(s.subtipo).match(/calidad|larga/) ? (norm(s.subtipo).includes("larga") ? "larga" : "calidad") : "suave") : `${(s.ejercicios || []).length} ejercicios`;
-  return `${head}
-    <div class="wp-sum">
-      <div><b>${items.length}</b><span>${kind === "run" ? "carreras" : "sesiones"}</span></div>
-      <div><b>${kind === "run" ? `${num(planKm, 0)} km` : planSets}</b><span>${kind === "run" ? "previstos" : "series previstas"}</span></div>
-      <div><b class="up">${kind === "run" ? `${num(doneKm, 1)} km` : doneN}</b><span>hecho</span></div>
-    </div>
-    <div class="kbar" style="margin:8px 0 2px"><span style="width:${pct}%"></span></div>
-    <div class="wp-list">${items.map((x) => {
-      const did = daysDone(x.date).length > 0;
-      const st = did ? `<b class="cd-done">✓</b>` : x.date === today ? `<em class="wp-today">hoy</em>` : x.date < today ? `<em class="wp-miss">—</em>` : "";
-      return `<button class="wp-row ${x.date === today ? "today" : ""}" data-day="${x.date}">
-        <span class="wp-d">${WD[(new Date(x.date + "T12:00").getDay() + 6) % 7]} ${Number(x.date.slice(8))}</span>
-        <span class="wp-t"><b>${esc(x.s.titulo || x.s.tipo)}</b><small>${sub(x.s)}</small></span>
-        <span class="wp-v">${kind === "run" ? (x.km ? `${num(x.km, x.km < 10 ? 1 : 0)} km` : "") : `${x.sets} series`}</span>
-        <span class="wp-s">${st}</span>
-      </button>`;
-    }).join("")}</div>`;
+  const planKm = items.reduce((t, x) => t + (x.km || 0), 0);
+  const planSets = items.reduce((t, x) => t + (x.sets || 0), 0);
+  const total = kind === "run" ? `${num(doneKm, doneKm < 10 ? 1 : 0)} / ${num(planKm, 0)} km` : `${doneN} / ${items.length} sesiones · ${planSets} series`;
+  const pct = kind === "run" ? (planKm ? Math.min(100, (doneKm / planKm) * 100) : 0) : (items.length ? Math.min(100, (doneN / items.length) * 100) : 0);
+  // una fila de 7 días: lo previsto cada día y ✓ si está hecho
+  const days = [0, 1, 2, 3, 4, 5, 6].map((i) => {
+    const d = addDays(mon, i);
+    const its = items.filter((x) => x.date === d);
+    const did = daysDone(d).length > 0;
+    const v = !its.length ? "" : kind === "run" ? `${num(its.reduce((t, x) => t + (x.km || 0), 0), 0)}` : `${its.reduce((t, x) => t + (x.sets || 0), 0)}`;
+    const ttl = its.map((x) => x.s.titulo || x.s.tipo).join(" + ");
+    return `<button class="wp-day ${d === today ? "today" : ""} ${its.length ? "has" : ""} ${did ? "done" : ""}" data-day="${d}" title="${esc(ttl)}">
+      <span>${WD[i]}</span><b>${did ? "✓" : v || "·"}</b></button>`;
+  }).join("");
+  return `
+    <div class="wp">
+      <div class="wp-head"><span>Plan semana</span><b>${items.length ? total : "sin plan"}</b><button class="btn link wp-cal">Calendario ›</button></div>
+      <div class="wp-days">${days}</div>
+      ${items.length ? `<div class="wp-bar"><span style="width:${pct}%"></span></div>` : ""}
+    </div>`;
 }
 
 function bindWeekPlan(root) {
-  root.querySelectorAll(".wp-row").forEach((b) => b.addEventListener("click", () => openCalendar(b.dataset.day)));
+  root.querySelectorAll(".wp-day").forEach((b) => b.addEventListener("click", () => openCalendar(b.dataset.day)));
   root.querySelector(".wp-cal")?.addEventListener("click", () => openCalendar(localISO()));
 }
 
