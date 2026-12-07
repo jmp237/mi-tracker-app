@@ -566,3 +566,21 @@ body.noscroll { overflow: hidden; }
 .rt-stats b { font-size: 15px; font-weight: 700; white-space: nowrap; }
 .rt-stats b small { font-size: 11px; color: var(--muted); font-weight: 600; }
 #view-carreras .ranges { margin-top: 10px; }
+
+/* ---------- Carreras: cabecera condensada (todo de un vistazo) ---------- */
+.run-head { margin-top: 2px; }
+.rh-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.rh-top .hero-label { font-size: 13px; white-space: nowrap; }
+.rh-top .ranges { margin: 0; padding: 0; border: 0; gap: 2px; justify-content: flex-end; }
+.rh-top .ranges button { flex: none; padding: 4px 7px; font-size: 11px; border-radius: 6px; }
+.rh-val { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-top: 2px; }
+.rh-val .hero-value { font-size: 34px; line-height: 1.05; }
+.rh-val .hero-value small { font-size: 16px; }
+.rh-val .hero-delta { font-size: 12px; margin: 0; min-height: 0; }
+.run-head .chart.run-chart { height: 64px; margin: 6px -4px 0; }
+.rh-stats { display: grid; grid-template-columns: repeat(5, 1fr); margin-top: 8px; padding: 8px 0; border-top: 1px solid var(--divider); border-bottom: 1px solid var(--divider); }
+.rh-stats > div { text-align: center; min-width: 0; }
+.rh-stats > div + div { border-left: 1px solid var(--divider); }
+.rh-stats b { display: block; font-size: 15px; font-weight: 700; white-space: nowrap; }
+.rh-stats span { font-size: 10px; color: var(--muted); font-weight: 600; }
+.section-title.tight { margin-top: 16px; }

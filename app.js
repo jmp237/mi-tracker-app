@@ -1497,26 +1497,22 @@ async function viewCarreras() {
     ? deltaHtml(kmCur, kmPrev, { unit: " km", suffix: "vs periodo anterior" })
     : `<span class="when">${cur.length} carreras · sin datos del periodo anterior</span>`;
   el.innerHTML = `
-    <div class="run-top">
-      <div class="rt-left">
-        ${hero("c", `Km · ${RANGE_NAME[R]}`, `${num(kmCur)}<small>km</small>`, heroDelta)}
-        <div class="chart run-chart" id="c-chart"></div>
-      </div>
-      <div class="rt-stats">
+    <div class="run-head">
+      <div class="rh-top"><span class="hero-label" id="c-label">Km · ${RANGE_NAME[R]}</span>${rangesHtml("c-ranges", RUN_RANGES, R)}</div>
+      <div class="rh-val"><span class="hero-value" id="c-value">${num(kmCur)}<small>km</small></span><span class="hero-delta" id="c-delta">${heroDelta}</span></div>
+      <div class="chart run-chart" id="c-chart"></div>
+      <div class="rh-stats">
         ${[
           ["Carreras", cur.length],
-          ["Ritmo medio", curPace ? `${fmtPace(curPace)}<small> /km</small>` : "–"],
-          ["Tiempo", hm(sec(cur))],
-          ["Pulso medio", avgHr ? `${avgHr}<small> ppm</small>` : "–"],
-          ["Más larga", longest ? `${num(longest)}<small> km</small>` : "–"],
-          ["Desnivel", elev ? `${num(elev, 0)}<small> m</small>` : "–"],
-        ].map(([k, v]) => `<div><span>${k}</span><b>${v}</b></div>`).join("")}
+          ["Ritmo", curPace ? fmtPace(curPace) : "–", curPace && prevPace ? (curPace < prevPace ? "up" : curPace > prevPace ? "down" : "") : ""],
+          ["Tiempo", sec(cur) ? `${Math.floor(sec(cur) / 3600)}h${String(Math.round((sec(cur) % 3600) / 60)).padStart(2, "0")}` : "–"],
+          ["Pulso", avgHr ?? "–"],
+          ["Desnivel", elev ? `${num(elev, 0)} m` : "–"],
+        ].map(([k, v, c]) => `<div><b class="${c || ""}">${v}</b><span>${k}</span></div>`).join("")}
       </div>
     </div>
-    ${rangesHtml("c-ranges", RUN_RANGES, R)}
-    ${curPace && prevPace ? `<p class="note">Ritmo vs periodo anterior: ${deltaHtml(curPace, prevPace, { unit: " s/km", decimals: 0, higherIsBetter: false })}</p>` : ""}
 
-    <h2 class="section-title">Forma física</h2>
+    <h2 class="section-title tight">Forma física</h2>
     <div class="mini-grid">
       <div class="mini">
         <div class="mini-label">VO2 máx.</div>

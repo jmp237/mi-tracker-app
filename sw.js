@@ -1,6 +1,6 @@
 // Service worker mínimo: guarda la "carcasa" de la app para que abra rápido.
 // Los datos siempre se piden a Supabase (red primero).
-const CACHE = "mi-tracker-v32";
+const CACHE = "mi-tracker-v33";
 const SHELL = ["./", "index.html", "style.css", "app.js", "config.js", "manifest.webmanifest", "icons/icon-192.png"];
 
 self.addEventListener("install", (event) => {
