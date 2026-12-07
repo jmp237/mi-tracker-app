@@ -850,6 +850,7 @@ function weekStripHtml(today, done) {
 }
 
 let calMonth = null;
+let calChanged = false;
 async function openCalendar(focus) {
   const today = localISO();
   calMonth = (focus || today).slice(0, 7);
@@ -881,7 +882,7 @@ async function renderCalendar(selected) {
       <div class="cal-legend"><span><i class="cd-run"></i>Carrera</span><span><i class="cd-str"></i>Fuerza</span><span><i class="cd-rest"></i>Descanso</span><span><b class="cd-done">✓</b>Hecho</span></div>
       <div id="cal-detail">${dayDetailHtml(selected, done)}</div>
     </div>`;
-  $("#sh-close").addEventListener("click", closeSheet);
+  $("#sh-close").addEventListener("click", () => { closeSheet(); if (calChanged && currentView === "hoy") { calChanged = false; viewHoy(); } });
   $("#cal-prev").addEventListener("click", () => { const d = new Date(calMonth + "-15T12:00"); d.setMonth(d.getMonth() - 1); calMonth = localISO(d).slice(0, 7); renderCalendar(calMonth + "-01"); });
   $("#cal-next").addEventListener("click", () => { const d = new Date(calMonth + "-15T12:00"); d.setMonth(d.getMonth() + 1); calMonth = localISO(d).slice(0, 7); renderCalendar(calMonth + "-01"); });
   sh.querySelectorAll(".cal-day").forEach((b) => b.addEventListener("click", () => {
@@ -910,7 +911,19 @@ function dayDetailHtml(date, done) {
     } else body = s.detalle ? `<p class="cdd-text">${esc(s.detalle)}</p>` : "";
     parts.push(`<div class="cdd-block"><div class="cdd-h"><i class="cd-${k}"></i><b>${esc(s.titulo || s.tipo)}</b><em>Plan</em></div>${body}</div>`);
   };
-  if (s) [s, ...(s.extra || [])].forEach(one);
+  if (s) {
+    [s, ...(s.extra || [])].forEach(one);
+    parts.push(`
+      <div class="cdd-move" id="cdd-move">
+        <button class="btn outline" id="cdd-mv-open">↔ Mover a otro día</button>
+        <button class="btn link muted" id="cdd-rm" data-date="${date}">Quitar</button>
+      </div>
+      <div class="cdd-move-form hidden" id="cdd-mv-form">
+        <label class="fld">Nuevo día<input type="date" id="cdd-mv-date" value="${addDays(date, 1)}"></label>
+        <div class="grid-2"><button class="btn primary full" id="cdd-mv-go" data-date="${date}">Mover</button><button class="btn outline full" id="cdd-mv-cancel">Cancelar</button></div>
+        <p class="note">Si ese día ya tiene sesión, se intercambian. Si es una carrera, el reloj se actualiza en la próxima sincronización.</p>
+      </div>`);
+  }
   if (d) {
     const items = [
       ...d.runs.map((a) => `🏃 ${num((a.distance_m || 0) / 1000, 1)} km · ${hm(a.duration_s)} · ${fmtPace(paceSec(a.duration_s, a.distance_m))} /km`),
@@ -922,7 +935,59 @@ function dayDetailHtml(date, done) {
   return `<h3 class="ps-h">${niceDate(date)}</h3>${parts.join("") || `<p class="note">Nada planificado ni registrado este día.</p>`}`;
 }
 
+// mover (o intercambiar) la sesión del plan de un día a otro
+async function movePlanDay(from, to) {
+  const a = planRows.find((r) => r.date === from);
+  if (!a || !to || to === from) return false;
+  const b = planRows.find((r) => r.date === to);
+  if (b && !confirm(`El ${niceDate(to).toLowerCase()} ya tiene «${b.titulo || b.tipo}». ¿Intercambio los dos días?`)) return false;
+  const row = (r, date) => ({
+    date, tipo: r.tipo, titulo: r.titulo, deleted: false,
+    data: { ...r.data, fecha: date, extra: r.data?.extra?.map((e) => ({ ...e, fecha: date })) },
+    garmin: garminSteps({ ...r.data, fecha: date }),
+    garmin_workout_id: r.garmin_workout_id || null,   // el robot borra el antiguo y lo vuelve a crear en el día nuevo
+    garmin_hash: null,
+    garmin_status: r.tipo === "carrera" ? "pendiente" : null,
+  });
+  if (!planInDb) {
+    const plan = getPlan() || { sesiones: [] };
+    plan.sesiones = plan.sesiones.map((x) => (x.fecha === from ? { ...x, fecha: to } : b && x.fecha === to ? { ...x, fecha: from } : x));
+    setPlan(plan);
+  } else {
+    const full = async (d) => (await db.from("planned_sessions").select("*").eq("date", d).maybeSingle()).data;
+    const ra = await full(from), rb = b ? await full(to) : null;
+    const rows = [row(ra, to)];
+    if (rb) rows.push(row(rb, from));
+    const { error } = await db.from("planned_sessions").upsert(rows, { onConflict: "date" });
+    check(error);
+    if (!rb) { const { error: e2 } = await db.from("planned_sessions").delete().eq("date", from); check(e2); }
+  }
+  await loadPlan();
+  toast(b ? "Días intercambiados" : `Movido al ${niceDate(to).toLowerCase()}`);
+  return true;
+}
+
+async function removePlanDay(date) {
+  const a = planRows.find((r) => r.date === date);
+  if (!a || !confirm(`¿Quitar «${a.titulo || a.tipo}» del plan? Si está en el reloj, se quitará en la próxima sincronización.`)) return false;
+  if (planInDb) { const { error } = await db.from("planned_sessions").update({ deleted: true }).eq("date", date); check(error); }
+  else { const plan = getPlan(); if (plan) { plan.sesiones = plan.sesiones.filter((x) => x.fecha !== date); setPlan(plan); } }
+  await loadPlan();
+  toast("Quitado del plan");
+  return true;
+}
+
 function bindDayDetail() {
+  $("#cdd-mv-open")?.addEventListener("click", () => { $("#cdd-move").classList.add("hidden"); $("#cdd-mv-form").classList.remove("hidden"); });
+  $("#cdd-mv-cancel")?.addEventListener("click", () => { $("#cdd-mv-form").classList.add("hidden"); $("#cdd-move").classList.remove("hidden"); });
+  $("#cdd-mv-go")?.addEventListener("click", async (e) => {
+    const to = $("#cdd-mv-date").value;
+    if (await movePlanDay(e.currentTarget.dataset.date, to)) { calMonth = to.slice(0, 7); await renderCalendar(to); calChanged = true; }
+  });
+  $("#cdd-rm")?.addEventListener("click", async (e) => {
+    const d = e.currentTarget.dataset.date;
+    if (await removePlanDay(d)) { await renderCalendar(d); calChanged = true; }
+  });
   $("#cdd-start")?.addEventListener("click", (e) => {
     const s = planSessionFor(e.currentTarget.dataset.date);
     if (!s) return;
