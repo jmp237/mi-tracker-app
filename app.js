@@ -545,7 +545,15 @@ async function viewHoy() {
       ["Carreras", (runs.data || []).length],
       ["Calistenia", (wos.data || []).length],
       ["Última carrera", lastRun ? shortDate(lastRun.date) : "–"],
-    ])}`;
+    ])}
+
+    <div class="fab-wrap" id="h-fab">
+      <div class="fab-menu hidden" id="h-fab-menu">
+        <button data-act="food"><i class="meal-dot md-comida"></i>Añadir comida</button>
+        <button data-act="wo"><i class="meal-dot md-cena"></i>Nuevo entreno</button>
+      </div>
+      <button class="fab round" id="h-fab-btn" aria-label="Añadir">＋</button>
+    </div>`;
 
   renderCheckin(done, g);
 
@@ -565,6 +573,25 @@ async function viewHoy() {
   $("#ck-edit")?.addEventListener("click", () => { editingCheckin = true; viewHoy(); });
   $("#h-food").addEventListener("click", () => openView("comida"));
   $("#h-food-sum").addEventListener("click", () => openView("comida"));
+
+  const fab = $("#h-fab"), menu = $("#h-fab-menu");
+  const setOpen = (v) => { fab.classList.toggle("open", v); menu.classList.toggle("hidden", !v); };
+  $("#h-fab-btn").addEventListener("click", (e) => { e.stopPropagation(); setOpen(menu.classList.contains("hidden")); });
+  menu.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-act]");
+    if (!b) return;
+    setOpen(false);
+    if (b.dataset.act === "food") openFoodSheet(localISO(), mealByHour());
+    else openWorkout();
+  });
+  if (!el.dataset.fabBound) {
+    el.dataset.fabBound = "1";
+    el.addEventListener("click", (e) => {
+      if (e.target.closest("#h-fab")) return;
+      $("#h-fab")?.classList.remove("open");
+      $("#h-fab-menu")?.classList.add("hidden");
+    });
+  }
 }
 
 function renderCheckin(done, g) {
@@ -1414,7 +1441,7 @@ async function viewComida() {
   const since = addDays(today, -(foodRange - 1));
 
   const [meals, hist, t] = await Promise.all([
-    db.from("meals").select("id,meal_type,grams,food:foods(id,name,brand,kcal_100g,protein_100g,carbs_100g,fat_100g,serving_g,serving_name)").eq("date", day).order("created_at"),
+    db.from("meals").select("id,meal_type,grams,qty,unit,food:foods(id,name,brand,kcal_100g,protein_100g,carbs_100g,fat_100g,serving_g,serving_name)").eq("date", day).order("created_at"),
     db.from("meals").select("date,grams,food:foods(kcal_100g,protein_100g)").gte("date", since).lte("date", today),
     dayTarget(day),
   ]);
@@ -1474,7 +1501,7 @@ async function viewComida() {
         <div class="rows">
           ${list.map((m) => row({
             t: esc(m.food.name),
-            s: `${num(m.grams, 0)} g${m.food.brand ? ` · ${esc(m.food.brand)}` : ""} · ${num(m.p, 0)} g prot.`,
+            s: `${m.qty ? `${num(m.qty, m.qty % 1 ? 1 : 0)} ${esc(m.unit)} · ` : ""}${num(m.grams, 0)} g${m.food.brand ? ` · ${esc(m.food.brand)}` : ""} · ${num(m.p, 0)} g prot.`,
             rt: `${fmtKcal(m.kcal)} kcal`,
             extra: `<button class="del" data-del="${m.id}" aria-label="Borrar">${icon("trash")}</button>`,
           })).join("")}
@@ -1531,34 +1558,47 @@ function closeSheet() {
   sheetCtx = null;
 }
 
+// comida que toca según la hora (para el botón + de Hoy)
+const mealByHour = () => {
+  const d = new Date(), h = d.getHours() + d.getMinutes() / 60;
+  return h < 5 ? "snack" : h < 11.5 ? "desayuno" : h < 17 ? "comida" : h < 20 ? "merienda" : "cena";
+};
+const refreshAfterFood = () => (currentView === "hoy" ? viewHoy() : viewComida());
+
 async function openFoodSheet(date, meal) {
   sheetCtx = { date, meal };
-  const label = MEAL_TYPES.find(([k]) => k === meal)?.[1] || "";
   const sh = $("#sheet");
   sh.innerHTML = `
     <div class="sheet-head">
-      <b>Añadir a ${label.toLowerCase()}</b>
+      <b>Añadir comida${date !== localISO() ? ` · ${niceDate(date).toLowerCase()}` : ""}</b>
       <button class="icon-btn" id="sh-close" aria-label="Cerrar">✕</button>
     </div>
     <div class="sheet-body">
-      <input id="sh-q" type="search" placeholder="Busca un alimento o escribe un código de barras" autocomplete="off" enterkeyhint="search">
+      <div class="chips" id="sh-meal">${MEAL_TYPES.map(([k, l]) => `<button class="chip ${k === meal ? "active" : ""}" data-m="${k}"><i class="meal-dot md-${k}"></i> ${l}</button>`).join("")}</div>
+      <input id="sh-q" type="search" placeholder="Busca un alimento o un código de barras" autocomplete="off" enterkeyhint="search">
       <div id="sh-results"></div>
     </div>`;
   sh.classList.remove("hidden");
   document.body.classList.add("noscroll");
   $("#sh-close").addEventListener("click", closeSheet);
+  $("#sh-meal").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-m]");
+    if (!b) return;
+    sheetCtx.meal = b.dataset.m;
+    $("#sh-meal").querySelectorAll(".chip").forEach((x) => x.classList.toggle("active", x === b));
+  });
   const q = $("#sh-q");
   let timer;
   q.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(() => searchLocal(q.value.trim()), 250); });
   q.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); q.blur(); searchOFF(q.value.trim()); } });
   searchLocal("");
-  setTimeout(() => q.focus(), 50);
 }
 
+const unitsTxt = (f) => (Array.isArray(f.units) ? f.units : []).map((u) => `1 ${esc(u.name)} = ${num(u.g, 0)} g`).join(" · ");
 const foodRow = (f, attr) => `
   <div class="row tap" ${attr}>
-    <div class="main"><div class="t">${esc(f.name)}</div>
-      <div class="s">${f.brand ? `${esc(f.brand)} · ` : ""}${fmtKcal(f.kcal_100g || 0)} kcal · ${num(f.protein_100g || 0, 1)} g prot. /100 g</div></div>
+    <div class="main"><div class="t">${f.is_mine ? `<span class="star">★</span> ` : ""}${esc(f.name)}</div>
+      <div class="s">${f.brand ? `${esc(f.brand)} · ` : ""}${unitsTxt(f) || `${fmtKcal(f.kcal_100g || 0)} kcal · ${num(f.protein_100g || 0, 1)} g prot. /100 g`}</div></div>
   </div>`;
 
 async function searchLocal(text) {
@@ -1566,18 +1606,27 @@ async function searchLocal(text) {
   if (!box) return;
   let html = "";
   if (!text) {
-    // recientes: lo último que has comido
-    const { data } = await db.from("meals").select("food:foods(*)").order("created_at", { ascending: false }).limit(60);
-    const seen = new Set();
-    const recent = (data || []).map((m) => m.food).filter((f) => f && !seen.has(f.id) && seen.add(f.id)).slice(0, 15);
-    html = recent.length ? `<div class="sh-label">Recientes</div><div class="rows">${recent.map((f) => foodRow(f, `data-food="${f.id}"`)).join("")}</div>`
-      : `<p class="note">Escribe para buscar entre los alimentos básicos y tus productos. Pulsa <b>Buscar</b> en el teclado para buscar productos con marca.</p>`;
-    sheetCtx.local = recent;
+    // primero tus alimentos (★), luego lo último que has comido
+    const [mine, rec] = await Promise.all([
+      db.from("foods").select("*").eq("is_mine", true).order("name"),
+      db.from("meals").select("food:foods(*)").order("created_at", { ascending: false }).limit(60),
+    ]);
+    const mineList = mine.data || [];
+    const seen = new Set(mineList.map((f) => f.id));
+    const recent = (rec.data || []).map((m) => m.food).filter((f) => f && !seen.has(f.id) && seen.add(f.id)).slice(0, 10);
+    sheetCtx.local = [...mineList, ...recent];
+    html = (mineList.length
+      ? `<div class="sh-label">Mis alimentos</div><div class="rows">${mineList.map((f) => foodRow(f, `data-food="${f.id}"`)).join("")}</div>`
+      : `<p class="note">Consejo: al elegir un alimento, pulsa la ☆ para guardarlo en <b>Mis alimentos</b> (tu arroz, tu pan…) y crea medidas como «scoop». Así saldrá aquí arriba y no tendrás que pesar.</p>`)
+      + (recent.length ? `<div class="sh-label">Recientes</div><div class="rows">${recent.map((f) => foodRow(f, `data-food="${f.id}"`)).join("")}</div>` : "");
   } else {
-    const { data } = await db.from("foods").select("*").ilike("name", `%${text}%`).order("is_basic", { ascending: false }).limit(25);
+    const q = text.replace(/[,()"%*\\]/g, " ").trim();
+    const { data } = await db.from("foods").select("*")
+      .or(`name.ilike."%${q}%",brand.ilike."%${q}%"`)
+      .order("is_mine", { ascending: false }).order("is_basic", { ascending: false }).limit(25);
     sheetCtx.local = data || [];
     html = `
-      ${data?.length ? `<div class="sh-label">Mis alimentos</div><div class="rows">${data.map((f) => foodRow(f, `data-food="${f.id}"`)).join("")}</div>` : ""}
+      ${data?.length ? `<div class="sh-label">Resultados</div><div class="rows">${data.map((f) => foodRow(f, `data-food="${f.id}"`)).join("")}</div>` : ""}
       <button class="btn outline full" id="sh-off" style="margin-top:14px">Buscar «${esc(text)}» en productos con marca</button>`;
   }
   html += `<button class="btn link full" id="sh-new" style="margin-top:8px">Crear un alimento a mano</button>`;
@@ -1645,48 +1694,135 @@ async function searchOFF(text) {
 
 function showPortion(food) {
   const box = $("#sh-results");
-  const chips = [];
-  const sName = food.serving_name && !/^[\d.,\s]+(g|ml)$/i.test(food.serving_name.trim()) ? food.serving_name : "1 ración";
-  if (food.serving_g) chips.push([food.serving_g, `${sName} · ${num(food.serving_g, 0)} g`]);
-  if (food.serving_g) chips.push([food.serving_g * 2, `×2 · ${num(food.serving_g * 2, 0)} g`]);
-  chips.push([100, "100 g"]);
-  const start = food.serving_g || 100;
-  box.innerHTML = `
-    <div class="portion">
-      <div class="t">${esc(food.name)}</div>
-      <div class="s muted">${food.brand ? `${esc(food.brand)} · ` : ""}por 100 g: ${fmtKcal(food.kcal_100g)} kcal · P ${num(food.protein_100g, 1)} · C ${num(food.carbs_100g, 1)} · G ${num(food.fat_100g, 1)}</div>
-      <div class="chips" id="pt-chips">${chips.map(([g, l]) => `<button class="chip" data-g="${g}">${esc(l)}</button>`).join("")}</div>
-      <div class="inline-field"><label for="pt-g">Cantidad (g)</label><input id="pt-g" type="number" inputmode="decimal" min="1" value="${Math.round(start)}"></div>
-      <div class="portion-sum" id="pt-sum"></div>
-      <button class="btn primary full" id="pt-add" style="margin-top:16px">Añadir</button>
-      <button class="btn link muted full" id="pt-back">‹ Volver</button>
-    </div>`;
-  const input = $("#pt-g");
-  const upd = () => {
-    const g = Number(String(input.value).replace(",", ".")) || 0;
-    const m = macroOf(food, g);
-    $("#pt-sum").innerHTML = `<b>${fmtKcal(m.kcal)} kcal</b> · ${num(m.p, 1)} g prot. · ${num(m.c, 1)} g carb. · ${num(m.f, 1)} g grasa`;
-  };
-  input.addEventListener("input", upd);
-  $("#pt-chips").addEventListener("click", (e) => { const b = e.target.closest("[data-g]"); if (b) { input.value = Math.round(b.dataset.g); upd(); } });
-  $("#pt-back").addEventListener("click", () => searchLocal($("#sh-q").value.trim()));
-  $("#pt-add").addEventListener("click", async () => {
-    const g = Number(String(input.value).replace(",", "."));
-    if (!g || g <= 0) return toast("Pon una cantidad");
-    let foodId = food.id;
-    if (!foodId) {
-      // producto de Open Food Facts: lo guardamos en tus alimentos (si ya estaba, lo reutilizamos)
-      const { data, error } = await db.from("foods").upsert(food, { onConflict: "barcode" }).select("id").single();
-      check(error);
-      foodId = data.id;
-    }
-    const { error } = await db.from("meals").insert({ date: sheetCtx.date, meal_type: sheetCtx.meal, food_id: foodId, grams: g });
+  food.units = Array.isArray(food.units) ? food.units : [];
+  const sName = food.serving_name && !/^[\d.,\s]+(g|ml)$/i.test(food.serving_name.trim()) ? food.serving_name : "ración";
+  const unitOpts = () => [
+    ...food.units.map((u) => ({ name: u.name, g: u.g, custom: true })),
+    ...(food.serving_g ? [{ name: sName, g: food.serving_g }] : []),
+    { name: "g", g: 1 },
+  ];
+  let unit = unitOpts()[0];
+  let qty = unit.g === 1 ? 100 : 1;
+  let formOpen = false;
+
+  // los productos de Open Food Facts aún no están guardados: se guardan al usarlos
+  async function ensureSaved() {
+    if (food.id) return;
+    const { units, is_mine, ...plain } = food;
+    const { data, error } = await db.from("foods").upsert(plain, { onConflict: "barcode" }).select("*").single();
     check(error);
-    closeSheet();
-    toast("Añadido");
-    viewComida();
-  });
-  upd();
+    Object.assign(food, data, { units: Array.isArray(data.units) ? data.units : [] });
+  }
+
+  function render() {
+    const step = unit.g === 1 ? 10 : 0.5;
+    box.innerHTML = `
+      <div class="portion">
+        <div class="pt-head">
+          <div><div class="t">${esc(food.name)}</div>
+            <div class="s muted">${food.brand ? `${esc(food.brand)} · ` : ""}por 100 g: ${fmtKcal(food.kcal_100g)} kcal · P ${num(food.protein_100g, 1)} · C ${num(food.carbs_100g, 1)} · G ${num(food.fat_100g, 1)}</div></div>
+          <button class="star-btn ${food.is_mine ? "on" : ""}" id="pt-star" aria-label="Mis alimentos">${food.is_mine ? "★" : "☆"}</button>
+        </div>
+        <div class="sh-label">Medida</div>
+        <div class="chips" id="pt-units">
+          ${unitOpts().map((u, i) => `<button class="chip ${u.name === unit.name ? "active" : ""}" data-i="${i}">${u.g === 1 ? "gramos" : esc(u.name)}${u.g !== 1 ? ` <small>${num(u.g, 0)} g</small>` : ""}</button>`).join("")}
+          <button class="chip add" id="pt-newunit">＋ Medida</button>
+        </div>
+        <div id="pt-unitform"></div>
+        <div class="qty">
+          <button class="qbtn" id="pt-minus" aria-label="Menos">−</button>
+          <input id="pt-q" type="number" inputmode="decimal" min="0" step="${step}" value="${qty}">
+          <span class="qunit">${unit.g === 1 ? "g" : esc(unit.name)}</span>
+          <button class="qbtn" id="pt-plus" aria-label="Más">＋</button>
+        </div>
+        <div class="portion-sum" id="pt-sum"></div>
+        <button class="btn primary full" id="pt-add" style="margin-top:16px">Añadir</button>
+        <button class="btn link muted full" id="pt-back">‹ Volver</button>
+      </div>`;
+    if (formOpen) renderUnitForm();
+    const input = $("#pt-q");
+    const grams = () => (Number(String(input.value).replace(",", ".")) || 0) * unit.g;
+    const upd = () => {
+      qty = Number(String(input.value).replace(",", ".")) || 0;
+      const m = macroOf(food, grams());
+      $("#pt-sum").innerHTML = `${unit.g !== 1 ? `= ${num(grams(), 0)} g · ` : ""}<b>${fmtKcal(m.kcal)} kcal</b> · ${num(m.p, 1)} g prot. · ${num(m.c, 1)} g carb. · ${num(m.f, 1)} g grasa`;
+    };
+    input.addEventListener("input", upd);
+    $("#pt-minus").addEventListener("click", () => { input.value = Math.max(0, +(qty - step).toFixed(2)); upd(); });
+    $("#pt-plus").addEventListener("click", () => { input.value = +(qty + step).toFixed(2); upd(); });
+    $("#pt-units").addEventListener("click", (e) => {
+      const b = e.target.closest("[data-i]");
+      if (!b) return;
+      const next = unitOpts()[Number(b.dataset.i)];
+      if (next.name === unit.name) return;
+      qty = next.g === 1 ? Math.round(grams() || 100) : 1;
+      unit = next;
+      render();
+    });
+    $("#pt-newunit").addEventListener("click", () => { formOpen = !formOpen; render(); });
+    $("#pt-star").addEventListener("click", async () => {
+      await ensureSaved();
+      const v = !food.is_mine;
+      const { error } = await db.from("foods").update({ is_mine: v }).eq("id", food.id);
+      check(error);
+      food.is_mine = v;
+      toast(v ? "Guardado en Mis alimentos" : "Quitado de Mis alimentos");
+      render();
+    });
+    $("#pt-back").addEventListener("click", () => searchLocal($("#sh-q").value.trim()));
+    $("#pt-add").addEventListener("click", async () => {
+      const g = grams();
+      if (!g || g <= 0) return toast("Pon una cantidad");
+      await ensureSaved();
+      const { error } = await db.from("meals").insert({
+        date: sheetCtx.date, meal_type: sheetCtx.meal, food_id: food.id, grams: Math.round(g * 10) / 10,
+        qty: unit.g === 1 ? null : qty, unit: unit.g === 1 ? null : unit.name,
+      });
+      check(error);
+      closeSheet();
+      toast(`Añadido a ${MEAL_TYPES.find(([k]) => k === sheetCtx?.meal)?.[1]?.toLowerCase() || "tu día"}`);
+      refreshAfterFood();
+    });
+    upd();
+  }
+
+  function renderUnitForm() {
+    const f = $("#pt-unitform");
+    f.innerHTML = `
+      <div class="unit-form">
+        <div class="grid-2">
+          <input id="un-name" placeholder="Nombre: scoop, cazo…" maxlength="20">
+          <input id="un-g" type="number" inputmode="decimal" placeholder="Gramos que pesa">
+        </div>
+        <p class="note">Pésalo una vez: echa un scoop en la báscula y apunta los gramos. Después ya no tendrás que pesar.</p>
+        <button class="btn white full" id="un-save" style="margin-top:10px">Guardar medida</button>
+        ${food.units.length ? `<div class="unit-list">${food.units.map((u, i) => `<span>${esc(u.name)} · ${num(u.g, 0)} g <button data-del-u="${i}" aria-label="Borrar">✕</button></span>`).join("")}</div>` : ""}
+      </div>`;
+    const saveUnits = async (units) => {
+      await ensureSaved();
+      // una medida propia ⇒ es un alimento tuyo
+      const { error } = await db.from("foods").update({ units, is_mine: true }).eq("id", food.id);
+      check(error);
+      food.units = units; food.is_mine = true;
+    };
+    $("#un-save").addEventListener("click", async () => {
+      const name = $("#un-name").value.trim();
+      const g = Number($("#un-g").value.replace(",", "."));
+      if (!name || !g || g <= 0) return toast("Pon nombre y gramos");
+      await saveUnits([...food.units.filter((u) => u.name.toLowerCase() !== name.toLowerCase()), { name, g }]);
+      unit = { name, g, custom: true }; qty = 1; formOpen = false;
+      toast(`Medida guardada: 1 ${name} = ${num(g, 0)} g`);
+      render();
+    });
+    f.querySelectorAll("[data-del-u]").forEach((b) => b.addEventListener("click", async () => {
+      const gone = food.units[Number(b.dataset.delU)];
+      await saveUnits(food.units.filter((_, i) => i !== Number(b.dataset.delU)));
+      if (unit.name === gone.name) { unit = unitOpts()[0]; qty = unit.g === 1 ? 100 : 1; }
+      render();
+    }));
+  }
+
+  render();
 }
 
 function showNewFood(name = "") {
