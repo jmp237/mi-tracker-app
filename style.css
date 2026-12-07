@@ -500,3 +500,16 @@ body.noscroll { overflow: hidden; }
 .tl-legend .now em { color: #000; background: #fff; border-radius: 999px; padding: 1px 0; text-align: center; font-size: 11px; }
 .tl-legend .past { opacity: .45; }
 .tl .phase-cap { margin-top: 8px; }
+
+/* ---------- Entreno: aviso de último entreno cargado / Hoy toca ---------- */
+.auto-note { margin-top: 10px; padding: 10px 12px; border-radius: 12px; background: rgba(47, 214, 123, .08); color: #d1d1d6; font-size: 13px; line-height: 1.4; }
+.auto-note span { display: flex; gap: 16px; margin-top: 4px; }
+.auto-note .btn.link { padding: 2px 0; font-size: 13px; }
+.rc-todo { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 14px; font-size: 12px; color: var(--muted); }
+.rc-todo span { font-weight: 600; margin-right: 2px; }
+.rc-todo b { font-weight: 700; padding: 3px 9px; border-radius: 999px; font-size: 12px; }
+.rc-todo em { font-style: normal; color: var(--faint); font-weight: 700; }
+.rc-todo small { font-size: 11px; }
+.td-run { background: rgba(47, 214, 123, .14); color: var(--up); }
+.td-str { background: rgba(90, 200, 250, .14); color: var(--c-prot); }
+.td-rest { background: rgba(142, 155, 181, .16); color: #b4bfd6; }

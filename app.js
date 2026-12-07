@@ -606,9 +606,17 @@ function recoHtml(r) {
   const pi = PHASES.findIndex(([k]) => k === r.phaseKey);
   const ROW_LABEL = { "ritmo /km": ["Ritmo", " /km"], zona: ["Zona", ""], contenido: ["Trabajo", ""] };
   const rows = stats ? stats.slice(1).map(([v, l]) => { const [lab, suf] = ROW_LABEL[l] || [cap(l), ""]; return [lab, v + suf]; }) : [];
+  const RUN = { easy: 1, long: 1, hard: 1, race: 1 };
+  const todo = [];
+  if (RUN[r.kind]) todo.push(["run", "Carrera"]);
+  if (r.plan) todo.push(["str", `Fuerza: ${r.plan.name.toLowerCase()}`]);
+  if (r.kind === "rest") todo.push(["rest", "Descanso"]);
+  if (r.kind === "cali" && !r.plan) todo.push(["str", "Fuerza"]);
+  const todoHtml = todo.length ? `<div class="rc-todo"><span>Hoy toca</span>${todo.map(([k, t], i) => `${i ? "<em>+</em>" : ""}<b class="td-${k}">${t}</b>`).join("")}${r.plan && r.kind !== "cali" ? `<small>(opcional, después)</small>` : ""}</div>` : "";
   return `
     <h2 class="section-title reco-h">Entreno de hoy <span class="reco-state ${r.state[0]}"><i></i>${r.state[1]}</span></h2>
     <div class="reco ${cls}">
+      ${todoHtml}
       <div class="rc-body">
         <div class="rc-badge">
           <div class="rc-ic">${icon(ic)}</div>
@@ -698,7 +706,7 @@ async function loadGym(today) {
 // rellena el entreno con la sesión propuesta y abre la pantalla de apuntar
 function startPlannedWorkout(plan) {
   if (!plan) return;
-  if (draft.blocks.length && !confirm("Ya tienes un entreno a medias. ¿Lo sustituyo por esta sesión?")) return;
+  if (draft.blocks.length && !draft.auto && !confirm("Ya tienes un entreno a medias. ¿Lo sustituyo por esta sesión?")) return;
   draft = {
     date: localISO(), rpe: "", notes: "",
     blocks: plan.items.map((i) => ({
@@ -914,7 +922,10 @@ function renderCheckin(done, g) {
 const DRAFT_KEY = "mi-tracker-draft";
 const newDraft = () => ({ date: localISO(), blocks: [], rpe: "", notes: "" });
 let draft = JSON.parse(localStorage.getItem(DRAFT_KEY) || "null") || newDraft();
-const saveDraft = () => localStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
+const saveDraft = (keepAuto = false) => {
+  if (!keepAuto) draft.auto = false;
+  localStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
+};
 
 function openWorkout() {
   history.pushState({ detail: true }, "");
@@ -987,6 +998,24 @@ function setsFromLast(id) {
   return l.sets.map((s) => ({ reps: s.reps ?? "", seconds: s.seconds ?? "", kg: s.extra_weight_kg ? String(s.extra_weight_kg) : "", rpe: "", done: false }));
 }
 
+// rellena el borrador con el último entreno completo (mismos ejercicios, series, reps y lastre)
+async function autoLoadLastWorkout() {
+  const { data, error } = await db.from("workouts")
+    .select("date,workout_sets(exercise_id,set_number,reps,seconds,extra_weight_kg)")
+    .order("date", { ascending: false }).order("id", { ascending: false }).limit(1);
+  check(error);
+  const w = data?.[0];
+  if (!w || !w.workout_sets?.length) { if (draft.auto) { draft = newDraft(); saveDraft(); } return; }
+  const order = [], by = {};
+  for (const x of [...w.workout_sets].sort((a, b) => a.set_number - b.set_number)) {
+    if (!exById(x.exercise_id)) continue;
+    if (!by[x.exercise_id]) { by[x.exercise_id] = []; order.push(x.exercise_id); }
+    by[x.exercise_id].push({ reps: x.reps ?? "", seconds: x.seconds ?? "", kg: x.extra_weight_kg ? String(x.extra_weight_kg) : "", rpe: "", done: false });
+  }
+  draft = { ...newDraft(), auto: true, autoFrom: w.date, blocks: order.map((id) => ({ exercise_id: id, sets: by[id] })) };
+  saveDraft(true);
+}
+
 function startRoutine() {
   const ids = routineIds();
   if (!ids.length) return toast("Tu rutina está vacía: pulsa Editar");
@@ -1048,10 +1077,14 @@ async function viewEntrenar() {
   await loadExercises();
   await ensureUserExercises().catch(console.error);
   await loadLastSets().catch(console.error);
+  // entreno nuevo: se carga solo tu último entreno, sin marcar, para ir dando ✓
+  if ((!draft.blocks.length && !draft.skipAuto) || draft.auto) await autoLoadLastWorkout().catch(console.error);
   const el = $("#view-entrenar");
 
   el.innerHTML = `
     <h2 class="section-title" style="margin-top:6px">Nuevo entreno <button id="wo-reset" class="btn link muted">Descartar</button></h2>
+    ${draft.auto ? `<div class="auto-note">Cargado tu último entreno (${niceDate(draft.autoFrom).toLowerCase()}). Marca ✓ cada serie y cambia solo lo que varíe.
+        <span><button class="btn link" id="au-routine">Usar mi rutina</button><button class="btn link muted" id="au-empty">Empezar vacío</button></span></div>` : ""}
     ${draft.blocks.length ? "" : routineHtml()}
     <div class="stack" style="margin-top:8px">
       <input type="date" id="wo-date" value="${draft.date}">
@@ -1080,6 +1113,8 @@ async function viewEntrenar() {
 
   renderBlocks();
   bindRoutine();
+  $("#au-routine")?.addEventListener("click", startRoutine);
+  $("#au-empty")?.addEventListener("click", () => { draft = { ...newDraft(), skipAuto: true }; saveDraft(); viewEntrenar(); });
 
   $("#wo-date").addEventListener("change", (e) => { draft.date = e.target.value; saveDraft(); });
   $("#wo-rpe").addEventListener("change", (e) => { draft.rpe = e.target.value; saveDraft(); });
@@ -1092,7 +1127,7 @@ async function viewEntrenar() {
     renderBlocks();
   });
   $("#wo-reset").addEventListener("click", () => {
-    if (confirm("¿Descartar el entreno en curso?")) { draft = newDraft(); saveDraft(); viewEntrenar(); }
+    if (confirm("¿Descartar el entreno en curso?")) { draft = { ...newDraft(), skipAuto: true }; saveDraft(); viewEntrenar(); }
   });
   $("#wo-save").addEventListener("click", saveWorkout);
   $("#nx-save").addEventListener("click", createExercise);
@@ -1533,7 +1568,7 @@ async function viewProgreso() {
 }
 
 // botón flotante abajo a la derecha (encima de la barra de pestañas)
-const newWorkoutBtn = () => `<button id="new-wo" class="fab"><span class="fab-plus">＋</span>${draft.blocks.length ? `Continuar (${draft.blocks.length})` : "Nuevo entreno"}</button>`;
+const newWorkoutBtn = () => `<button id="new-wo" class="fab"><span class="fab-plus">＋</span>${draft.blocks.length && !draft.auto ? `Continuar (${draft.blocks.length})` : "Nuevo entreno"}</button>`;
 
 async function recentSessionsHtml() {
   const { data, error } = await db.from("workouts")
