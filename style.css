@@ -584,3 +584,6 @@ body.noscroll { overflow: hidden; }
 .rh-stats b { display: block; font-size: 15px; font-weight: 700; white-space: nowrap; }
 .rh-stats span { font-size: 10px; color: var(--muted); font-weight: 600; }
 .section-title.tight { margin-top: 16px; }
+.rh-stats.four { grid-template-columns: repeat(4, 1fr); }
+.rh-val .hero-value.up { color: var(--up); } .rh-val .hero-value.down { color: var(--down); }
+.rh-val .hero-value.up small, .rh-val .hero-value.down small { color: inherit; opacity: .8; }

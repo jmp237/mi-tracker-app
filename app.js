@@ -1802,25 +1802,62 @@ async function renderExerciseList(stats) {
     return;
   }
 
-  // series totales por semana (todas las del ejercicio) para la gráfica de arriba
+  // ---- Progresión de fuerza ----
+  // Para cada ejercicio, la mejor serie de cada día se puntúa como reps (o segundos) × (1 + lastre/75):
+  // así cuenta también subir lastre o usar una banda más ligera (lastre negativo).
+  // Índice semanal = media de (mejor serie de la semana / mejor serie de su primer día del periodo) − 1, en %.
+  const start = addDays(today, -(Math.min(pgListRange, 365) - 1));
+  const score = (d) => Math.max(...d.sets.map((x) => (x.v || 0) * (1 + (x.kg || 0) / 75)));
   const weeks = [];
   const nWeeks = Math.max(2, Math.ceil(Math.min(pgListRange, 365) / 7));
   for (let i = nWeeks - 1; i >= 0; i--) weeks.push(addDays(monday, -7 * i));
-  const setsInWeek = (w) => withData.reduce((s, e) => s + sumBetween(stats[e.id], w, addDays(w, 6), (d) => d.sets.length), 0);
-  const pts = weeks.map((w) => ({ date: w, v: setsInWeek(w) }));
-  const thisWeek = setsInWeek(monday), lastWeek = setsInWeek(lastMonday);
-  const heroDelta = deltaHtml(thisWeek, lastWeek, { decimals: 0, suffix: "vs semana pasada" });
+  const base = {};
+  let records = 0;
+  for (const e of withData) {
+    const ds = Object.keys(stats[e.id]).sort();
+    const inR = ds.filter((d) => d >= start);
+    if (!inR.length) continue;
+    base[e.id] = score(stats[e.id][inR[0]]);
+    const before = ds.filter((d) => d < start);
+    if (before.length && Math.max(...inR.map((d) => score(stats[e.id][d]))) > Math.max(...before.map((d) => score(stats[e.id][d])))) records++;
+  }
+  let lastIdx = 0;
+  const pts = weeks.map((w) => {
+    const ratios = [];
+    for (const e of withData) {
+      if (!base[e.id]) continue;
+      const ds = Object.keys(stats[e.id]).filter((d) => d >= w && d <= addDays(w, 6) && d >= start);
+      if (ds.length) ratios.push(Math.max(...ds.map((d) => score(stats[e.id][d]))) / base[e.id]);
+    }
+    if (ratios.length) lastIdx = (ratios.reduce((x, y) => x + y, 0) / ratios.length - 1) * 100;
+    return { date: w, v: Math.round(lastIdx * 10) / 10, n: ratios.length };
+  });
+  const idx = pts.at(-1).v;
+  const fmtIdx = (v) => `${v > 0 ? "+" : v < 0 ? "−" : ""}${num(Math.abs(v), Math.abs(v) < 10 ? 1 : 0)}<small>%</small>`;
+  const weekDays = new Set(), weekSets = { n: 0, reps: 0 };
+  for (const e of withData) for (const [d, v] of Object.entries(stats[e.id])) if (d >= monday) { weekDays.add(d); weekSets.n += v.sets.length; if (!e.is_isometric) weekSets.reps += v.total; }
+  const heroDelta = `<span class="when">media de tus mejores series vs inicio del periodo</span>`;
 
   // ordenar: los entrenados más recientemente primero
   const lastDate = (e) => Object.keys(stats[e.id]).sort().at(-1);
   withData.sort((a, b) => lastDate(b).localeCompare(lastDate(a)));
 
   el.innerHTML = `
-    ${hero("p", "Series esta semana", thisWeek, heroDelta)}
-    <div class="chart" id="pl-chart"></div>
-    ${rangesHtml("pl-ranges", [[30, "1M"], [90, "3M"], [180, "6M"], [365, "1A"]], pgListRange)}
+    <div class="run-head">
+      <div class="rh-top"><span class="hero-label">Progresión de fuerza</span>${rangesHtml("pl-ranges", [[30, "1M"], [90, "3M"], [180, "6M"], [365, "1A"]], pgListRange)}</div>
+      <div class="rh-val"><span class="hero-value ${idx > 0 ? "up" : idx < 0 ? "down" : ""}" id="p-value">${fmtIdx(idx)}</span><span class="hero-delta" id="p-delta">${heroDelta}</span></div>
+      <div class="chart run-chart" id="pl-chart"></div>
+      <div class="rh-stats four">
+        ${[
+          ["Sesiones sem.", weekDays.size],
+          ["Series sem.", weekSets.n],
+          ["Reps sem.", weekSets.reps],
+          ["Récords", records, records ? "up" : ""],
+        ].map(([k, v, c]) => `<div><b class="${c || ""}">${v}</b><span>${k}</span></div>`).join("")}
+      </div>
+    </div>
 
-    <h2 class="section-title">Mis ejercicios</h2>
+    <h2 class="section-title tight">Mis ejercicios</h2>
     <div class="tiles" id="pl-list">
       ${withData.map((e) => {
         const u = unitsOf(e);
@@ -1845,9 +1882,9 @@ async function renderExerciseList(stats) {
 
   lineChart($("#pl-chart"), pts, {
     onScrub: (i) => {
-      if (i == null) { $("#p-value").textContent = thisWeek; $("#p-delta").innerHTML = heroDelta; return; }
-      $("#p-value").textContent = pts[i].v;
-      $("#p-delta").innerHTML = `<span class="when">Semana del ${shortDate(pts[i].date)}</span>`;
+      if (i == null) { $("#p-value").innerHTML = fmtIdx(idx); $("#p-delta").innerHTML = heroDelta; return; }
+      $("#p-value").innerHTML = fmtIdx(pts[i].v);
+      $("#p-delta").innerHTML = `<span class="when">Semana del ${shortDate(pts[i].date)}${pts[i].n ? ` · ${pts[i].n} ejercicios` : " · sin entrenar"}</span>`;
     },
   });
   bindRanges("pl-ranges", (r) => { pgListRange = Number(r); viewProgreso(); });
