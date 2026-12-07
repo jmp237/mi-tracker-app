@@ -513,3 +513,4 @@ body.noscroll { overflow: hidden; }
 .td-run { background: rgba(47, 214, 123, .14); color: var(--up); }
 .td-str { background: rgba(90, 200, 250, .14); color: var(--c-prot); }
 .td-rest { background: rgba(142, 155, 181, .16); color: #b4bfd6; }
+.row .del.edit { font-size: 17px; color: var(--muted); padding: 4px 8px; }

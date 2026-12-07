@@ -1082,7 +1082,7 @@ async function viewEntrenar() {
   const el = $("#view-entrenar");
 
   el.innerHTML = `
-    <h2 class="section-title" style="margin-top:6px">Nuevo entreno <button id="wo-reset" class="btn link muted">Descartar</button></h2>
+    <h2 class="section-title" style="margin-top:6px">${draft.editId ? "Editar entreno" : "Nuevo entreno"} <button id="wo-reset" class="btn link muted">${draft.editId ? "Cancelar" : "Descartar"}</button></h2>
     ${draft.auto ? `<div class="auto-note">Cargado tu último entreno (${niceDate(draft.autoFrom).toLowerCase()}). Marca ✓ cada serie y cambia solo lo que varíe.
         <span><button class="btn link" id="au-routine">Usar mi rutina</button><button class="btn link muted" id="au-empty">Empezar vacío</button></span></div>` : ""}
     ${draft.blocks.length ? "" : routineHtml()}
@@ -1127,6 +1127,7 @@ async function viewEntrenar() {
     renderBlocks();
   });
   $("#wo-reset").addEventListener("click", () => {
+    if (draft.editId) { draft = { ...newDraft(), skipAuto: true }; saveDraft(); history.state?.detail ? history.back() : openView("progreso"); return; }
     if (confirm("¿Descartar el entreno en curso?")) { draft = { ...newDraft(), skipAuto: true }; saveDraft(); viewEntrenar(); }
   });
   $("#wo-save").addEventListener("click", saveWorkout);
@@ -1207,13 +1208,14 @@ function workoutRowHtml(w) {
     s: lines.join("<br>") + (w.notes ? `<br>📝 ${esc(w.notes)}` : ""),
     rt: `${total} series`,
     rs: w.rpe ? `RPE ${w.rpe}` : "",
-    extra: `<button class="del" data-del-wo="${w.id}" aria-label="Borrar entreno">${icon("trash")}</button>`,
+    extra: `<button class="del edit" data-edit-wo="${w.id}" aria-label="Editar entreno">✎</button><button class="del" data-del-wo="${w.id}" aria-label="Borrar entreno">${icon("trash")}</button>`,
   });
 }
 
 async function saveWorkout() {
   const sets = [];
-  const ticked = draft.blocks.some((b) => b.sets.some((s) => s.done));
+  // con ✓ marcados solo se guardan esos (al editar uno ya guardado se guardan todas sus series)
+  const ticked = !draft.editId && draft.blocks.some((b) => b.sets.some((s) => s.done));
   draft.blocks.forEach((b) => {
     const iso = exById(b.exercise_id)?.is_isometric;
     b.sets.forEach((s) => {
@@ -1234,10 +1236,20 @@ async function saveWorkout() {
   const btn = $("#wo-save");
   btn.disabled = true;
   try {
-    const { data: wo, error } = await db.from("workouts")
-      .insert({ date: draft.date, rpe: draft.rpe ? Number(draft.rpe) : null, notes: draft.notes.trim() || null })
-      .select("id").single();
-    check(error);
+    const head = { date: draft.date, rpe: draft.rpe ? Number(draft.rpe) : null, notes: String(draft.notes || "").trim() || null };
+    let wo;
+    if (draft.editId) {
+      // editar: se actualiza la cabecera y se reemplazan sus series
+      const { error } = await db.from("workouts").update(head).eq("id", draft.editId);
+      check(error);
+      const { error: ed } = await db.from("workout_sets").delete().eq("workout_id", draft.editId);
+      check(ed);
+      wo = { id: draft.editId };
+    } else {
+      const { data, error } = await db.from("workouts").insert(head).select("id").single();
+      check(error);
+      wo = data;
+    }
     const counters = {};
     const rows = sets.map((s) => ({ ...s, workout_id: wo.id, set_number: (counters[s.exercise_id] = (counters[s.exercise_id] || 0) + 1) }));
     const { error: e2 } = await db.from("workout_sets").insert(rows);
@@ -1570,11 +1582,13 @@ async function viewProgreso() {
 // botón flotante abajo a la derecha (encima de la barra de pestañas)
 const newWorkoutBtn = () => `<button id="new-wo" class="fab"><span class="fab-plus">＋</span>${draft.blocks.length && !draft.auto ? `Continuar (${draft.blocks.length})` : "Nuevo entreno"}</button>`;
 
+let recentWorkouts = [];
 async function recentSessionsHtml() {
   const { data, error } = await db.from("workouts")
     .select("id,date,rpe,notes,workout_sets(exercise_id,set_number,reps,seconds,extra_weight_kg)")
     .order("date", { ascending: false }).order("id", { ascending: false }).limit(15);
   check(error);
+  recentWorkouts = data || [];
   return `
     <h2 class="section-title">Sesiones</h2>
     <div class="rows" id="history">
@@ -1582,9 +1596,50 @@ async function recentSessionsHtml() {
     </div>`;
 }
 
+// editar un entreno ya guardado: cambiar el día (calendario) o sus series
+function openWorkoutEditor(w) {
+  if (!w) return;
+  const sh = $("#sheet");
+  sh.innerHTML = `
+    <div class="sheet-head"><b>Editar entreno</b><button class="icon-btn" id="sh-close" aria-label="Cerrar">✕</button></div>
+    <div class="sheet-body">
+      <p class="note" style="margin-top:0">${niceDate(w.date)} · ${(w.workout_sets || []).length} series</p>
+      <label class="fld" style="margin-top:14px">Día del entreno
+        <input type="date" id="we-date" value="${w.date}" max="${localISO()}"></label>
+      <button class="btn primary full" id="we-save" style="margin-top:14px">Guardar día</button>
+      <button class="btn outline full" id="we-sets" style="margin-top:10px">Editar ejercicios y series</button>
+    </div>`;
+  sh.classList.remove("hidden");
+  document.body.classList.add("noscroll");
+  $("#sh-close").addEventListener("click", closeSheet);
+  $("#we-save").addEventListener("click", async () => {
+    const d = $("#we-date").value;
+    if (!d) return toast("Elige un día");
+    const { error } = await db.from("workouts").update({ date: d }).eq("id", w.id);
+    check(error);
+    closeSheet();
+    toast(`Movido al ${niceDate(d).toLowerCase()}`);
+    viewProgreso();
+  });
+  $("#we-sets").addEventListener("click", () => {
+    if (draft.blocks.length && !draft.auto && !draft.editId && !confirm("Tienes un entreno nuevo a medias. ¿Lo sustituyo por este para editarlo?")) return;
+    const order = [], by = {};
+    for (const x of [...(w.workout_sets || [])].sort((a, b) => a.set_number - b.set_number)) {
+      if (!by[x.exercise_id]) { by[x.exercise_id] = []; order.push(x.exercise_id); }
+      by[x.exercise_id].push({ reps: x.reps ?? "", seconds: x.seconds ?? "", kg: x.extra_weight_kg ? String(x.extra_weight_kg) : "", rpe: "", done: true });
+    }
+    draft = { date: $("#we-date").value || w.date, rpe: w.rpe ?? "", notes: w.notes || "", editId: w.id, blocks: order.map((id) => ({ exercise_id: id, sets: by[id] })) };
+    saveDraft();
+    closeSheet();
+    openWorkout();
+  });
+}
+
 function bindCalisteniaCommon() {
   $("#new-wo").addEventListener("click", openWorkout);
   $("#history")?.addEventListener("click", async (e) => {
+    const ed = e.target.closest("[data-edit-wo]");
+    if (ed) return openWorkoutEditor(recentWorkouts.find((w) => w.id === Number(ed.dataset.editWo)));
     const b = e.target.closest("[data-del-wo]");
     if (!b || !confirm("¿Borrar este entreno?")) return;
     const { error } = await db.from("workouts").delete().eq("id", b.dataset.delWo);
