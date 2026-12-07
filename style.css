@@ -550,3 +550,19 @@ body.noscroll { overflow: hidden; }
 .tl.mini .tl-now { top: -4px; bottom: -4px; }
 .tl.mini .phase-cap { margin-top: 6px; text-align: left; }
 .section-title.reco-h + .reco.compact { margin-top: 6px; }
+
+/* ---------- Carreras: gráfica pequeña con las estadísticas al lado ---------- */
+.run-top { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 14px; align-items: stretch; margin-top: 4px; }
+.run-top .hero { padding: 6px 0 0; }
+.run-top .hero-label { font-size: 13px; }
+.run-top .hero-value { font-size: 32px; }
+.run-top .hero-value small { font-size: 16px; }
+.run-top .hero-delta { font-size: 12px; line-height: 1.3; }
+.chart.run-chart { height: 96px; margin: 8px 0 0; }
+.rt-stats { display: grid; align-content: center; border-left: 1px solid var(--divider); padding-left: 14px; }
+.rt-stats > div { display: flex; flex-direction: column; padding: 5px 0; border-bottom: 1px solid var(--divider); }
+.rt-stats > div:last-child { border-bottom: 0; }
+.rt-stats span { font-size: 11px; color: var(--muted); font-weight: 600; }
+.rt-stats b { font-size: 15px; font-weight: 700; white-space: nowrap; }
+.rt-stats b small { font-size: 11px; color: var(--muted); font-weight: 600; }
+#view-carreras .ranges { margin-top: 10px; }

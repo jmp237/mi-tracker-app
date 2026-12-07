@@ -1497,19 +1497,23 @@ async function viewCarreras() {
     ? deltaHtml(kmCur, kmPrev, { unit: " km", suffix: "vs periodo anterior" })
     : `<span class="when">${cur.length} carreras · sin datos del periodo anterior</span>`;
   el.innerHTML = `
-    ${hero("c", `Kilómetros · ${RANGE_NAME[R]}`, `${num(kmCur)}<small>km</small>`, heroDelta)}
-    <div class="chart" id="c-chart"></div>
+    <div class="run-top">
+      <div class="rt-left">
+        ${hero("c", `Km · ${RANGE_NAME[R]}`, `${num(kmCur)}<small>km</small>`, heroDelta)}
+        <div class="chart run-chart" id="c-chart"></div>
+      </div>
+      <div class="rt-stats">
+        ${[
+          ["Carreras", cur.length],
+          ["Ritmo medio", curPace ? `${fmtPace(curPace)}<small> /km</small>` : "–"],
+          ["Tiempo", hm(sec(cur))],
+          ["Pulso medio", avgHr ? `${avgHr}<small> ppm</small>` : "–"],
+          ["Más larga", longest ? `${num(longest)}<small> km</small>` : "–"],
+          ["Desnivel", elev ? `${num(elev, 0)}<small> m</small>` : "–"],
+        ].map(([k, v]) => `<div><span>${k}</span><b>${v}</b></div>`).join("")}
+      </div>
+    </div>
     ${rangesHtml("c-ranges", RUN_RANGES, R)}
-
-    <h2 class="section-title">Estadísticas</h2>
-    ${kv([
-      ["Carreras", cur.length],
-      ["Ritmo medio", curPace ? `${fmtPace(curPace)} /km` : "–"],
-      ["Tiempo", hm(sec(cur))],
-      ["Pulso medio", avgHr ? `${avgHr} ppm` : "–"],
-      ["Más larga", longest ? `${num(longest)} km` : "–"],
-      ["Desnivel", elev ? `${num(elev, 0)} m` : "–"],
-    ])}
     ${curPace && prevPace ? `<p class="note">Ritmo vs periodo anterior: ${deltaHtml(curPace, prevPace, { unit: " s/km", decimals: 0, higherIsBetter: false })}</p>` : ""}
 
     <h2 class="section-title">Forma física</h2>
