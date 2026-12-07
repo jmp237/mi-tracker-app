@@ -752,7 +752,7 @@ function recoHtml(r) {
   const RUN = { easy: 1, long: 1, hard: 1, race: 1 };
   const todo = [];
   if (RUN[r.kind]) todo.push(["run", "Carrera"]);
-  if (r.plan) todo.push(["str", `Fuerza · ${r.plan.type === "legs" ? "piernas" : r.plan.type === "upper" ? "tren sup." : "completa"}${r.kind !== "cali" ? " (opcional)" : ""}`]);
+  if (r.plan) todo.push(["str", `Fuerza · ${r.plan.type === "legs" ? "piernas" : r.plan.type === "upper" ? "tren sup." : "completa"}${r.kind !== "cali" && !r.fromClaude ? " (opcional)" : ""}`]);
   if (r.kind === "rest") todo.push(["rest", "Descanso"]);
   if (r.kind === "cali" && !r.plan) todo.push(["str", "Fuerza"]);
   const todoHtml = todo.length ? `<div class="rc-todo"><span>Hoy toca</span>${todo.map(([k, t], i) => `${i ? "<em>+</em>" : ""}<b class="td-${k}">${t}</b>`).join("")}</div>` : "";
@@ -832,9 +832,9 @@ async function loadDone(from, to) {
 function dayMarks(date, done) {
   const p = planRows.find((r) => r.date === date);
   const d = done[date];
-  const k = p ? CAL_KIND(p.tipo) : "";
+  const ks = p ? [p.tipo, ...((p.data?.extra || []).map((e) => e.tipo))].map(CAL_KIND).filter(Boolean) : [];
   const did = d && (d.runs.length || d.wos.length || d.other.length);
-  return `<span class="cd-marks">${k ? `<i class="cd-${k}"></i>` : ""}${did ? `<b class="cd-done">✓</b>` : ""}</span>`;
+  return `<span class="cd-marks">${[...new Set(ks)].map((k) => `<i class="cd-${k}"></i>`).join("")}${did ? `<b class="cd-done">✓</b>` : ""}</span>`;
 }
 
 function weekStripHtml(today, done) {
@@ -897,7 +897,7 @@ function dayDetailHtml(date, done) {
   const s = p?.data;
   const d = done[date];
   const parts = [];
-  if (s) {
+  const one = (s) => {
     const k = CAL_KIND(s.tipo);
     let body = "";
     if (k === "run") {
@@ -909,7 +909,8 @@ function dayDetailHtml(date, done) {
         + (date >= localISO() ? `<button class="btn primary full" id="cdd-start" data-date="${date}" style="margin-top:10px">Empezar este entreno</button>` : "");
     } else body = s.detalle ? `<p class="cdd-text">${esc(s.detalle)}</p>` : "";
     parts.push(`<div class="cdd-block"><div class="cdd-h"><i class="cd-${k}"></i><b>${esc(s.titulo || s.tipo)}</b><em>Plan</em></div>${body}</div>`);
-  }
+  };
+  if (s) [s, ...(s.extra || [])].forEach(one);
   if (d) {
     const items = [
       ...d.runs.map((a) => `🏃 ${num((a.distance_m || 0) / 1000, 1)} km · ${hm(a.duration_s)} · ${fmtPace(paceSec(a.duration_s, a.distance_m))} /km`),
@@ -2823,7 +2824,7 @@ function contextBlock({ today, p, weight, pr, runs, wos, target, days }) {
   L.push(`- **Reloj:** Garmin Forerunner 165. No duermo con él, así que hay pocos datos de sueño, HRV y pulso en reposo; para la recuperación fíjate más en mi check-in diario.`);
   if (about) L.push(`- **Sobre mí (mis notas):** ${about.replace(/\n+/g, " ")}`);
   L.push(`\n**Cómo quiero que respondas:** en español, claro y práctico, con números concretos (ritmos, km, series, gramos). Si algo no se puede saber con estos datos, dímelo o pregúntame. Ten en cuenta la fase de la maratón y mi fatiga antes de proponer cargas.`);
-  L.push(`\n**Si me propones entrenamientos para los próximos días**, añade al final de tu respuesta un bloque JSON con este formato exacto para que pueda importarlo en mi app (una sesión por día; fechas reales a partir de ${today}):`);
+  L.push(`\n**Si me propones entrenamientos para los próximos días**, añade al final de tu respuesta un bloque JSON con este formato exacto para que pueda importarlo en mi app (fechas reales a partir de ${today}; si un día hay carrera y fuerza, pon DOS sesiones con la misma fecha, una de cada tipo). El JSON tiene que ser válido: sin comentarios, sin comas al final y con comillas rectas.`);
   L.push(PLAN_FORMAT);
   const names = (exercises || []).map((e) => e.name);
   if (names.length) L.push(`En las carreras, cada paso lleva "km" o "minutos" y el ritmo como "m:ss-m:ss" por km: así se envían a mi reloj Garmin como entrenamiento guiado. Para los ejercicios usa exactamente uno de estos nombres siempre que encaje: ${names.join(", ")}. Si propones uno nuevo, añade "familia": "empuje" | "tirón" | "pierna" | "core" | "skill".`);
@@ -2835,21 +2836,108 @@ const norm = (s) => String(s || "").toLowerCase().normalize("NFD").replace(/[̀-
 function getPlan() { try { return JSON.parse(localStorage.getItem(PLAN_KEY) || "null"); } catch { return null; } }
 function setPlan(v) { try { v ? localStorage.setItem(PLAN_KEY, JSON.stringify(v)) : localStorage.removeItem(PLAN_KEY); } catch {} }
 
-function parsePlan(text) {
-  const t = String(text || "");
-  const blocks = [...t.matchAll(/```(?:json)?\s*([\s\S]*?)```/g)].map((m) => m[1]);
-  const cands = blocks.length ? blocks : [t.slice(t.indexOf("{"), t.lastIndexOf("}") + 1)];
-  for (const c of cands) {
-    try {
-      const j = JSON.parse(c);
-      const ses = Array.isArray(j) ? j : j.sesiones || j.sessions;
-      if (!Array.isArray(ses)) continue;
-      const ok = ses.filter((x) => x && /^\d{4}-\d{2}-\d{2}$/.test(x.fecha || ""));
-      if (ok.length) return ok.sort((a, b) => a.fecha.localeCompare(b.fecha));
-    } catch {}
+// ---------- lector de planes tolerante ----------
+// Acepta la respuesta entera de Claude (o solo el JSON), aunque tenga comentarios, comas de más,
+// comillas tipográficas, varios bloques o fechas tipo 12/12/2026. Devuelve sesiones + avisos.
+function stripJsonNoise(src) {
+  let out = "", inStr = false;
+  const s = String(src).replace(/[“”„″]/g, '"').replace(/ /g, " ");
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (inStr) { out += c; if (c === "\\") { out += s[++i] ?? ""; } else if (c === '"') inStr = false; continue; }
+    if (c === '"') { inStr = true; out += c; continue; }
+    if (c === "/" && s[i + 1] === "/") { while (i < s.length && s[i] !== "\n") i++; out += "\n"; continue; }
+    if (c === "/" && s[i + 1] === "*") { i = s.indexOf("*/", i + 2); if (i < 0) break; i++; continue; }
+    out += c;
   }
+  return out.replace(/,\s*([}\]])/g, "$1");
+}
+function balancedEnd(t, i) {
+  let depth = 0, inStr = false;
+  for (let j = i; j < t.length; j++) {
+    const c = t[j];
+    if (inStr) { if (c === "\\") j++; else if (c === '"') inStr = false; continue; }
+    if (c === '"') inStr = true;
+    else if (c === "{" || c === "[") depth++;
+    else if (c === "}" || c === "]") { depth--; if (depth === 0) return j; }
+  }
+  return -1;
+}
+function normDate(f) {
+  f = String(f || "").trim();
+  let m;
+  if ((m = f.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/))) return `${m[1]}-${m[2].padStart(2, "0")}-${m[3].padStart(2, "0")}`;
+  if ((m = f.match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/))) return `${m[3]}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}`;
   return null;
 }
+function normSession(x) {
+  if (!x || typeof x !== "object") return null;
+  const fecha = normDate(x.fecha || x.date || x.dia || x["día"]);
+  let tipo = norm(x.tipo || x.type || "");
+  if (!tipo) tipo = x.pasos || x.km ? "carrera" : x.ejercicios ? "fuerza" : "descanso";
+  if (/run|correr|rodaje|carrera|tirada|series|calidad/.test(tipo)) tipo = "carrera";
+  else if (/fuerza|calist|gym|strength|pierna/.test(tipo)) tipo = "fuerza";
+  else if (/descan|rest|libre/.test(tipo)) tipo = "descanso";
+  return { ...x, fecha, tipo };
+}
+
+function parsePlanDetailed(text) {
+  const t = String(text || "");
+  const notes = [];
+  const cands = [];
+  for (const m of t.matchAll(/```[a-zA-Z]*\s*([\s\S]*?)(```|$)/g)) cands.push(m[1]);
+  for (let i = 0; i < t.length; i++) {
+    if (t[i] !== "{" && t[i] !== "[") continue;
+    const end = balancedEnd(t, i);
+    if (end < 0) continue;
+    const c = t.slice(i, end + 1);
+    if (/"(sesiones|sessions|fecha|date)"/.test(c)) { cands.push(c); i = end; }
+  }
+  let raw = [], lastErr = null;
+  const seen = new Set();
+  for (const c of cands) {
+    let j;
+    try { j = JSON.parse(stripJsonNoise(c)); } catch (e) {
+      const pos = Number((String(e.message).match(/position (\d+)/) || [])[1]);
+      lastErr = Number.isFinite(pos) ? `JSON roto cerca de la línea ${stripJsonNoise(c).slice(0, pos).split("\n").length}` : "JSON roto o cortado";
+      continue;
+    }
+    const list = Array.isArray(j) ? j : j.sesiones || j.sessions || j.plan?.sesiones || j.entrenos || (j.fecha || j.date ? [j] : null);
+    if (!Array.isArray(list)) continue;
+    for (const x of list) { const k = JSON.stringify(x); if (!seen.has(k)) { seen.add(k); raw.push(x); } }
+  }
+  if (!raw.length) {
+    return { sessions: [], notes, error: lastErr
+      ? `${lastErr}. Seguramente el texto se copió incompleto o Claude cometió un error de formato.`
+      : "No encuentro ningún plan en el texto. Asegúrate de copiar la respuesta entera de Claude, incluido el bloque que empieza por { \"mi_tracker_plan\"." };
+  }
+  const ses = [];
+  raw.forEach((x, i) => {
+    const s = normSession(x);
+    if (!s) return;
+    if (!s.fecha) { notes.push(`La sesión ${i + 1} («${s.titulo || s.tipo}») no tiene una fecha válida: no se importa.`); return; }
+    ses.push(s);
+  });
+  // varias sesiones el mismo día: la carrera manda y el resto va como "extra"
+  const byDate = new Map();
+  for (const s of ses) {
+    const cur = byDate.get(s.fecha);
+    if (!cur) { byDate.set(s.fecha, { ...s, extra: [] }); continue; }
+    const main = cur.tipo !== "carrera" && s.tipo === "carrera" ? { ...s, extra: [{ ...cur, extra: undefined }, ...(cur.extra || [])] } : cur;
+    if (main === cur) cur.extra.push(s);
+    byDate.set(s.fecha, main);
+  }
+  const out = [...byDate.values()].sort((a, b) => a.fecha.localeCompare(b.fecha)).map((s) => (s.extra.length ? s : (({ extra, ...r }) => r)(s)));
+  const today = localISO();
+  const past = out.filter((s) => s.fecha < today).length;
+  if (past) notes.push(`${past} ${past === 1 ? "sesión es" : "sesiones son"} de días pasados: se guardan, pero no se envían al reloj.`);
+  const dup = out.filter((s) => s.extra?.length).length;
+  if (dup) notes.push(`${dup} ${dup === 1 ? "día tiene" : "días tienen"} dos sesiones (p. ej. carrera + fuerza): se guardan juntas.`);
+  const loose = out.filter((s) => s.tipo === "carrera" && !(s.pasos || []).some((p) => p.km || p.minutos)).length;
+  if (loose) notes.push(`${loose} ${loose === 1 ? "carrera no trae" : "carreras no traen"} pasos con km o minutos: se interpretan desde el texto y puede que lleguen al reloj sin ritmos.`);
+  return { sessions: out, notes, error: null };
+}
+function parsePlan(text) { const r = parsePlanDetailed(text); return r.sessions.length ? r.sessions : null; }
 
 // ---------- plan en la base de datos (para que el robot lo mande al reloj) ----------
 let planRows = [];        // [{ date, tipo, titulo, data, garmin_status, garmin_workout_id }]
@@ -2925,6 +3013,19 @@ function garminSteps(s) {
 }
 
 
+function claudeStrength(s) {
+  const items = (s.ejercicios || []).map((e) => {
+    const ex = (exercises || []).find((x) => norm(x.name) === norm(e.nombre));
+    const iso = e.segundos != null || !!ex?.is_isometric;
+    const sets = Number(e.series) || 3, numv = Number(iso ? e.segundos : e.reps) || (iso ? 30 : 8);
+    const kg = Number(e.kg) || 0;
+    return { id: ex?.id || null, name: ex?.name || e.nombre, family: e.familia, iso, sets, num: numv, kg,
+      target: `${sets} × ${numv}${iso ? " s" : ""}${kg ? ` (${kgTxt(kg)})` : ""}`, last: null };
+  });
+  const min = Number(s.minutos) || Math.max(15, Math.round((items.reduce((a, i) => a + i.sets, 0) * 2.2 + 8) / 5) * 5);
+  return { type: "custom", name: s.titulo || "Sesión", focus: "plan de Claude", items, min, light: false };
+}
+
 // convierte una sesión importada al formato de la tarjeta de Hoy (manteniendo tu estado de recuperación)
 function recoFromClaude(base, s) {
   const tipo = norm(s.tipo);
@@ -2933,23 +3034,47 @@ function recoFromClaude(base, s) {
     const kind = /calidad|series|umbral|tempo|ritmo/.test(sub) ? "hard" : /larga/.test(sub) ? "long" : "easy";
     const steps = (s.pasos || []).map((x) => ({ name: x.nombre || "Bloque", what: x.que || [x.repeticiones > 1 ? `${x.repeticiones} ×` : "", x.km ? `${x.km} km` : x.minutos ? `${x.minutos} min` : "", x.recuperacion ? `(recuperación ${x.recuperacion.km ? x.recuperacion.km + " km" : (x.recuperacion.minutos || 2) + " min"})` : ""].filter(Boolean).join(" "), pace: x.ritmo ? `${x.ritmo} /km` : "", zone: x.zona || "", hard: /z3|z4|z5/i.test(x.zona || "") || +x.repeticiones > 1 }));
     const runPlan = steps.length ? { steps, km: Number(s.km) || 0, min: Number(s.minutos) || 0, tips: s.consejos ? [].concat(s.consejos) : [] } : buildRunPlan({ kind, detail: s.detalle || "" }, "", null);
-    return { ...base, title: s.titulo || "Carrera", detail: s.detalle || "", kind, runPlan, plan: null, why: s.motivo || "Sesión de tu plan de Claude.", alt: `La app recomendaba: ${base.title}.`, fromClaude: true };
+    const extraStr = (s.extra || []).find((e) => norm(e.tipo) === "fuerza" && (e.ejercicios || []).length);
+    return { ...base, title: s.titulo || "Carrera", detail: s.detalle || "", kind, runPlan, plan: extraStr ? claudeStrength(extraStr) : null, why: s.motivo || "Sesión de tu plan de Claude.", alt: `La app recomendaba: ${base.title}.`, fromClaude: true };
   }
   if (tipo === "fuerza" || tipo === "calistenia") {
-    const items = (s.ejercicios || []).map((e) => {
-      const ex = (exercises || []).find((x) => norm(x.name) === norm(e.nombre));
-      const iso = e.segundos != null || !!ex?.is_isometric;
-      const sets = Number(e.series) || 3, numv = Number(iso ? e.segundos : e.reps) || (iso ? 30 : 8);
-      const kg = Number(e.kg) || 0;
-      return { id: ex?.id || null, name: ex?.name || e.nombre, family: e.familia, iso, sets, num: numv, kg,
-        target: `${sets} × ${numv}${iso ? " s" : ""}${kg ? ` (${kgTxt(kg)})` : ""}`, last: null };
-    });
-    const min = Number(s.minutos) || Math.max(15, Math.round((items.reduce((a, i) => a + i.sets, 0) * 2.2 + 8) / 5) * 5);
-    return { ...base, title: `Fuerza · ${s.titulo || "Sesión"}`, detail: `${min - 5}–${min + 5} min · plan de Claude`, kind: "cali",
-      plan: { type: "custom", name: s.titulo || "Sesión", focus: "plan de Claude", items, min, light: false }, runPlan: null,
+    const plan = claudeStrength(s);
+    return { ...base, title: `Fuerza · ${s.titulo || "Sesión"}`, detail: `${plan.min - 5}–${plan.min + 5} min · plan de Claude`, kind: "cali",
+      plan, runPlan: null,
       why: s.motivo || "Sesión de tu plan de Claude.", alt: `La app recomendaba: ${base.title}.`, fromClaude: true };
   }
   return { ...base, title: s.titulo || "Descanso", detail: s.detalle || "Descanso", kind: "rest", runPlan: null, plan: null, why: s.motivo || "", alt: `La app recomendaba: ${base.title}.`, fromClaude: true };
+}
+
+let importDraft = null;   // resultado del lector pendiente de confirmar
+let importText = "";
+
+function importPreviewHtml() {
+  const r = importDraft;
+  if (!r) return "";
+  if (r.error) {
+    return `
+      <div class="imp-box err">
+        <b>No he podido leer el plan</b>
+        <p>${esc(r.error)}</p>
+        <button class="btn outline full" id="im-fixmsg">Copiar mensaje para que Claude lo corrija</button>
+      </div>`;
+  }
+  const ICON = { carrera: "🏃", fuerza: "💪", descanso: "😴" };
+  const desc = (s) => s.tipo === "carrera"
+    ? (() => { const g = garminSteps(s) || []; const ok = g.some((x) => x.dist || x.secs || x.k === "repeat"); return ok ? "⌚ irá al reloj" : "⌚ sin pasos claros"; })()
+    : s.tipo === "fuerza" ? `${(s.ejercicios || []).length} ejercicios` : "";
+  return `
+    <div class="imp-box">
+      <b>He encontrado ${r.sessions.length} ${r.sessions.length === 1 ? "sesión" : "sesiones"}</b>
+      <div class="imp-list">${r.sessions.map((s) => `
+        <div><span>${niceDate(s.fecha)}</span><b>${ICON[s.tipo] || "•"} ${esc(s.titulo || s.tipo)}${(s.extra || []).map((e) => ` + ${ICON[e.tipo] || ""} ${esc(e.titulo || e.tipo)}`).join("")}</b><em>${desc(s)}</em></div>`).join("")}</div>
+      ${r.notes.length ? `<div class="imp-notes">${r.notes.map((n) => `<p>⚠️ ${esc(n)}</p>`).join("")}</div>` : ""}
+      <div class="grid-2" style="margin-top:10px">
+        <button class="btn primary full" id="im-save">Guardar plan</button>
+        <button class="btn outline full" id="im-cancel">Cancelar</button>
+      </div>
+    </div>`;
 }
 
 function importHtml() {
@@ -2958,12 +3083,15 @@ function importHtml() {
   const watch = (x) => x.tipo !== "carrera" ? "" : x.garmin_workout_id ? " · ⌚ en el reloj" : String(x.garmin_status || "").startsWith("error") ? " · ⌚ error" : planInDb ? " · ⌚ pendiente" : "";
   return `
     <h2 class="section-title">Importar plan de Claude</h2>
-    <p class="note" style="margin-top:4px">Cuando Claude te proponga entrenos, copia su respuesta entera (o solo el bloque JSON) y pégala aquí. Cada día, la tarjeta de Hoy te mostrará la sesión del plan.</p>
-    <textarea id="im-text" placeholder="Pega aquí la respuesta de Claude" style="margin-top:10px;min-height:90px"></textarea>
+    <p class="note" style="margin-top:4px">Copia la respuesta entera de Claude y pégala aquí. Antes de guardar verás qué ha entendido la app.</p>
+    <textarea id="im-text" placeholder="Pega aquí la respuesta de Claude" style="margin-top:10px;min-height:90px">${esc(importText)}</textarea>
     <div class="grid-2" style="margin-top:10px">
-      <button class="btn primary full" id="im-go">Importar</button>
-      <button class="btn outline full" id="im-paste">Pegar del portapapeles</button>
+      <button class="btn primary full" id="im-go">Revisar</button>
+      <button class="btn outline full" id="im-paste">Pegar y revisar</button>
     </div>
+    <button class="btn link full" id="im-file" style="margin-top:4px">o abrir un archivo (.json / .md / .txt)</button>
+    <input type="file" id="im-file-input" accept=".json,.md,.txt,text/plain,application/json,text/markdown" hidden>
+    ${importPreviewHtml()}
     ${planRows.length ? `
       <div class="routine" style="margin-top:14px">
         <div class="rt-head"><b>Plan cargado</b><button class="btn link muted" id="im-del">Borrar plan</button></div>
@@ -2973,10 +3101,15 @@ function importHtml() {
 }
 
 function bindImport() {
-  const doImport = async (text) => {
-    const ses = parsePlan(text);
-    if (!ses) return toast("No encuentro un plan válido en el texto");
-    const rows = ses.map((x) => ({ date: x.fecha, tipo: norm(x.tipo) === "running" ? "carrera" : norm(x.tipo), titulo: x.titulo || null, data: x,
+  const review = (text) => {
+    importText = text;
+    importDraft = parsePlanDetailed(text);
+    viewPerfil().then(() => document.querySelector(".imp-box")?.scrollIntoView({ block: "center" }));
+  };
+  const save = async () => {
+    const ses = importDraft?.sessions || [];
+    if (!ses.length) return;
+    const rows = ses.map((x) => ({ date: x.fecha, tipo: x.tipo, titulo: x.titulo || null, data: x,
       garmin: garminSteps(x), deleted: false, garmin_status: garminSteps(x) ? "pendiente" : null }));
     const { error } = await db.from("planned_sessions").upsert(rows, { onConflict: "date" });
     if (error) {
@@ -2986,9 +3119,19 @@ function bindImport() {
       ses.forEach((x) => merged.set(x.fecha, x));
       setPlan({ imported_at: new Date().toISOString(), sesiones: [...merged.values()].sort((a, b) => a.fecha.localeCompare(b.fecha)) });
     }
-    toast(`Plan importado: ${ses.length} ${ses.length === 1 ? "sesión" : "sesiones"}`);
+    toast(`Plan guardado: ${ses.length} ${ses.length === 1 ? "sesión" : "sesiones"}`);
+    importDraft = null; importText = "";
     viewPerfil();
   };
+  const doImport = review;
+  $("#im-save")?.addEventListener("click", save);
+  $("#im-cancel")?.addEventListener("click", () => { importDraft = null; viewPerfil(); });
+  $("#im-fixmsg")?.addEventListener("click", async () => {
+    const msg = `Mi app no ha podido leer el plan (${importDraft.error}). Devuélveme SOLO el bloque \`\`\`json con el formato "mi_tracker_plan" que te pasé: JSON válido, sin comentarios, sin comas al final, con comillas rectas y fechas AAAA-MM-DD. Si un día hay carrera y fuerza, pon dos sesiones con la misma fecha.`;
+    try { await navigator.clipboard.writeText(msg); toast("Copiado: pégaselo a Claude"); } catch { toast("No se pudo copiar"); }
+  });
+  $("#im-file").addEventListener("click", () => $("#im-file-input").click());
+  $("#im-file-input").addEventListener("change", async (e) => { const f = e.target.files?.[0]; if (f) review(await f.text()); });
   $("#im-go").addEventListener("click", () => doImport($("#im-text").value));
   $("#im-paste").addEventListener("click", async () => {
     try { const t = await navigator.clipboard.readText(); $("#im-text").value = t; doImport(t); }

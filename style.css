@@ -622,3 +622,16 @@ body.noscroll { overflow: hidden; }
 .cdd-step b { font-weight: 600; }
 .cdd-step span { color: #d1d1d6; text-align: right; }
 .cdd-watch { font-size: 12px; color: var(--muted); margin-top: 8px; }
+
+/* ---------- Importar plan: vista previa ---------- */
+.imp-box { margin-top: 12px; padding: 14px; border-radius: 16px; background: var(--field); }
+.imp-box > b { font-size: 15px; }
+.imp-box.err { background: rgba(255, 90, 79, .08); }
+.imp-box.err p { font-size: 13px; color: #e5c0bd; margin: 6px 0 10px; line-height: 1.4; }
+.imp-list { margin-top: 8px; max-height: 320px; overflow-y: auto; }
+.imp-list > div { display: grid; grid-template-columns: 84px 1fr; gap: 2px 8px; padding: 7px 0; border-bottom: 1px solid #1f1f22; font-size: 13px; }
+.imp-list span { color: var(--muted); font-size: 12px; }
+.imp-list b { font-weight: 600; }
+.imp-list em { grid-column: 2; font-style: normal; font-size: 11px; color: var(--muted); }
+.imp-notes { margin-top: 8px; }
+.imp-notes p { font-size: 12px; color: #e5d4a8; line-height: 1.4; margin-top: 4px; }
