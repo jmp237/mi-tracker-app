@@ -249,6 +249,94 @@ const HARD_LABELS = new Set(["TEMPO", "LACTATE_THRESHOLD", "VO2MAX", "ANAEROBIC_
 const isHardRun = (r) => HARD_LABELS.has(r.training_label) || (r.aerobic_te || 0) >= 3.8 || (r.anaerobic_te || 0) >= 2;
 const pc = (s) => fmtPace(Math.round(s));
 
+// ---------------------------------------------------------------------
+// Sesión de fuerza concreta: elige tipo (tren superior / piernas de corredor / completa)
+// según lo que hiciste por última vez, tus ejercicios con historial y la fase de la maratón.
+// history: [{ exercise_id, date, vals: [reps o segundos por serie] }] (más reciente primero)
+// ---------------------------------------------------------------------
+const RUNNER_EXERCISES = [
+  ["Elevación de gemelos a una pierna", "pierna", 8, false],
+  ["Peso muerto a una pierna", "pierna", 9, false],
+  ["Step-up a banco", "pierna", 10, false],
+  ["Plancha lateral", "core", 7, true],
+];
+const STR_PREF = {
+  empuje: ["Flexiones", "Fondos en paralelas", "Pike push-ups", "Flexiones diamante"],
+  "tirón": ["Dominadas", "Remo australiano", "Dominadas supinas (chin-ups)", "Dominadas negativas"],
+  pierna: ["Sentadilla búlgara", "Peso muerto a una pierna", "Elevación de gemelos a una pierna", "Step-up a banco", "Puente de glúteo a una pierna"],
+  core: ["Plancha lateral", "Hollow body hold", "Plancha", "Elevaciones de rodillas colgado"],
+};
+const STR_TARGET = { base: 3, build: 2, specific: 2, taper: 1, raceweek: 1, post: 1, none: 2 };
+
+function strengthPlan({ today, phaseKey, noLegs = false, short = false, exercises, history }) {
+  if (!exercises?.length) return null;
+  const ago = (d) => Math.round((new Date(today + "T12:00") - new Date(d + "T12:00")) / 864e5);
+  const byId = Object.fromEntries(exercises.map((e) => [e.id, e]));
+  const famOf = (id) => byId[id]?.family;
+  const lastFam = {};
+  for (const h of history) { const f = famOf(h.exercise_id); if (f && (!lastFam[f] || h.date > lastFam[f])) lastFam[f] = h.date; }
+  const since = (f) => (lastFam[f] ? ago(lastFam[f]) : 99);
+  const upperSince = Math.min(since("empuje"), since("tirón"));
+  const legsSince = since("pierna");
+  const light = phaseKey === "taper" || phaseKey === "raceweek" || phaseKey === "post";
+  let sets = { base: 4, build: 3, specific: 3, taper: 2, raceweek: 2, post: 2 }[phaseKey] ?? 3;
+
+  let type;
+  if (short) type = !noLegs && legsSince >= 3 ? "legs" : "upper";
+  else if (noLegs) type = "upper";
+  else if (legsSince >= 4 && upperSince >= 4) type = "full";
+  else type = legsSince >= upperSince ? "legs" : "upper";
+  if (short) sets = Math.max(2, sets - 1);
+
+  const COMPOSE = {
+    upper: { name: "Tren superior", focus: "empuje, tirón y core", parts: [["empuje", 2], ["tirón", 2], ["core", 1]] },
+    legs: { name: "Piernas de corredor", focus: "una pierna, gemelos y core", parts: [["pierna", 3], ["core", 1]] },
+    full: { name: "Completa", focus: "piernas, empuje, tirón y core", parts: [["pierna", 2], ["empuje", 1], ["tirón", 1], ["core", 1]] },
+  };
+  const comp = COMPOSE[type];
+  let parts = comp.parts;
+  if (short) parts = parts.filter(([f]) => f !== "core");
+  if (light) parts = parts.map(([f, n]) => [f, Math.min(n, 1)]).concat(type === "legs" ? [["pierna", 1]] : []);
+
+  const lastOf = (id) => history.find((h) => h.exercise_id === id);
+  const used = new Set();
+  const pick = (fam, n) => {
+    const pref = STR_PREF[fam] || [];
+    const cands = exercises.filter((e) => e.family === fam && !used.has(e.id));
+    const score = (e) => {
+      const l = lastOf(e.id);
+      if (l) return -1000 + ago(l.date);                 // con historial: el más reciente primero
+      const i = pref.indexOf(e.name);
+      return i >= 0 ? i : 100 + (e.progression_level || 0);
+    };
+    return cands.sort((a, b) => score(a) - score(b)).slice(0, n);
+  };
+
+  const items = [];
+  for (const [fam, n] of parts) {
+    for (const e of pick(fam, n)) {
+      used.add(e.id);
+      const iso = !!e.is_isometric;
+      const l = lastOf(e.id);
+      const perSide = /una pierna|búlgara|step-up|lateral|zancada/i.test(e.name);
+      let target, num, last = null;
+      if (l && l.vals.length) {
+        const best = Math.max(...l.vals);
+        const n0 = l.vals.length;
+        num = light ? Math.max(1, best - (iso ? 5 : 2)) : n0 >= sets ? best + (iso ? 5 : 1) : best;
+        last = { date: l.date, txt: `${n0}×${best}${iso ? " s" : ""}` };
+      } else {
+        num = iso ? 30 : fam === "pierna" ? (/gemelos/i.test(e.name) ? 15 : 10) : /dominada/i.test(e.name) ? 5 : 10;
+      }
+      target = `${sets} × ${num}${iso ? " s" : ""}${perSide ? (fam === "core" ? " por lado" : " por pierna") : ""}`;
+      items.push({ id: e.id, name: e.name, iso, sets, num, target, last });
+    }
+  }
+  if (!items.length) return null;
+  const min = Math.max(15, Math.round((items.reduce((s, i) => s + i.sets, 0) * 2.2 + (short ? 3 : 8)) / 5) * 5);
+  return { type, name: comp.name, focus: comp.focus, items, min, light };
+}
+
 // Fases hasta la carrera (días que faltan → fase, tope de tirada larga, cada cuántos días toca calidad)
 function racePhase(daysTo) {
   if (daysTo == null || daysTo < -14) return { key: "none", name: "", longCap: 30, hardGap: 3 };
@@ -261,7 +349,7 @@ function racePhase(daysTo) {
   return { key: "base", name: "Base", longCap: 22, hardGap: 6 };
 }
 
-function recommendToday({ today, ck, g, runs, wos, daily, race }) {
+function recommendToday({ today, ck, g, runs, wos, daily, race, gym }) {
   const ago = (d) => Math.round((new Date(today + "T12:00") - new Date(d + "T12:00")) / 864e5);
   const daysTo = race?.race_date ? -ago(race.race_date) : null;
   const phase = racePhase(daysTo);
@@ -326,7 +414,20 @@ function recommendToday({ today, ck, g, runs, wos, daily, race }) {
 
   const state = fatigue >= 4 ? ["down", "Toca recuperar"] : fatigue >= 2 ? ["warn", "Recuperación justa"] : ["up", "Recuperado"];
   const caliOk = upper <= 3 && daysSinceCali >= 2;
-  const cali = { title: "Calistenia", detail: "40–50 min · empuje, tirón y core", kind: "cali" };
+  // fuerza: objetivo semanal según la fase y sesión concreta
+  const caliWeek = new Set(wos.filter((w) => w.date >= monday && w.date <= today).map((w) => w.date)).size;
+  const caliTarget = STR_TARGET[phase.key] ?? 2;
+  const legsBlocked = legs > 2 || yesterdayBig || ((dow === 5 || dow === 6) && !longThisWeek) || phase.key === "raceweek";
+  const plan = (o = {}) => gym ? strengthPlan({ today, phaseKey: phase.key, exercises: gym.exercises, history: gym.history, noLegs: legsBlocked, ...o }) : null;
+  const caliRec = (o = {}) => {
+    const p = plan(o);
+    return p
+      ? { title: `Fuerza · ${p.name}`, detail: `${p.min - 5}–${p.min + 5} min · ${p.focus}`, kind: "cali", plan: p,
+          why: `Llevas ${caliWeek} de ${caliTarget} sesiones de fuerza esta semana (objetivo de la fase ${phase.name.toLowerCase() || "actual"}). La fuerza, sobre todo a una pierna y gemelos, previene lesiones y mejora la economía de carrera.` }
+      : { title: "Calistenia", detail: "40–50 min · empuje, tirón y core", kind: "cali" };
+  };
+  const cali = caliRec();
+  const strengthDue = caliWeek < caliTarget && daysSinceCali >= 2 && upper <= 3;
   let r;
 
   const sessionsQuality = {
@@ -368,13 +469,17 @@ function recommendToday({ today, ck, g, runs, wos, daily, race }) {
     if (!r.alt && phase.key === "raceweek") r.alt = "Esta semana, calistenia solo ligera y sin llegar al fallo.";
   } else if (ranToday.length) {    const k = ranToday.reduce((s, x) => s + kmOf(x), 0);
     r = { title: "Hoy ya has corrido ✓", detail: `${num(k)} km hechos`, kind: "done",
-      alt: !caliToday && caliOk && fatigue < 3 ? "Si te apetece, calistenia de tren superior (30–40 min)." : "Ahora a recuperar: come bien, estira y duerme 8 h." };
+      alt: "Ahora a recuperar: come bien, estira y duerme 8 h." };
+    if (!caliToday && strengthDue && fatigue < 3) {
+      const p = plan({ short: true, noLegs: legsBlocked || ranToday.some((x) => isHardRun(x) || kmOf(x) >= longKm) });
+      if (p) { r.plan = p; r.alt = `Si te apetece, fuerza corta: ${p.name.toLowerCase()} (~${p.min} min). Te quedan ${caliTarget - caliWeek} sesiones esta semana.`; }
+    }
   } else if (fatigue >= 4 || ck?.energy === 1) {
     r = { title: "Descanso", detail: "Paseo de 30 min y movilidad", kind: "rest",
       alt: "Un día de descanso a tiempo te deja entrenar mejor el resto de la semana." };
   } else if (legs >= 4) {
     r = caliOk && fatigue < 3
-      ? { ...cali, detail: "Tren superior y core · sin pierna", alt: "Piernas cargadas: hoy nada de correr." }
+      ? { ...caliRec({ noLegs: true }), alt: "Piernas cargadas: hoy nada de correr ni fuerza de pierna." }
       : { title: "Descanso activo", detail: "Paseo, bici suave o movilidad 20–30 min", kind: "rest" };
   } else if (caliToday) {
     r = { title: "Calistenia hecha ✓", detail: "Ya has entrenado hoy", kind: "done",
@@ -389,7 +494,7 @@ function recommendToday({ today, ck, g, runs, wos, daily, race }) {
       alt: dow === 6 ? "Si hoy no puedes, muévela a mañana." : "" };
   } else if (yesterdayBig) {
     r = caliOk
-      ? { ...cali, alt: `Ayer fue ${isHardRun(yesterdayRun) ? "un día duro" : "tirada larga"}: hoy, piernas en reposo o 30 min muy suaves.` }
+      ? { ...caliRec({ noLegs: true }), alt: `Ayer fue ${isHardRun(yesterdayRun) ? "un día duro" : "tirada larga"}: hoy, piernas en reposo o 30 min muy suaves.` }
       : { title: "Rodaje de recuperación", detail: `30–40 min muy suave (${easy})`, kind: "easy",
           alt: `Ayer fue ${isHardRun(yesterdayRun) ? "un día duro" : "tirada larga"}: hoy solo soltar piernas.` };
   } else if (quality && daysSinceHard >= phase.hardGap && fatigue <= 1 && legs <= 2 && !(dow === 5 && !longThisWeek)) {
@@ -399,7 +504,11 @@ function recommendToday({ today, ck, g, runs, wos, daily, race }) {
   } else {
     r = { title: "Rodaje suave", detail: `${easyKm} km a ${easy}`, kind: "easy",
       why: "La mayor parte de la preparación de una maratón son kilómetros suaves: construyen la base sin cansarte.",
-      alt: caliOk ? "Después, si te apetece, 20–30 min de calistenia de tren superior." : "" };
+      alt: "" };
+    if (strengthDue) {
+      const p = plan({ short: true });
+      if (p) { r.plan = p; r.alt = `Después del rodaje: fuerza corta, ${p.name.toLowerCase()} (~${p.min} min). Llevas ${caliWeek} de ${caliTarget} esta semana.`; }
+    }
   }
 
   // consejo de intensidad: % del tiempo corriendo en Z1–Z2 en las últimas 4 semanas
@@ -435,6 +544,21 @@ function recoStats(r) {
   return null;
 }
 
+function planHtml(p, open) {
+  const d = (iso) => { const [y, m, dd] = iso.split("-"); return `${Number(dd)}/${Number(m)}`; };
+  return `
+    <details class="rc-plan" ${open ? "open" : ""}>
+      <summary><span>${open ? "Tu sesión de hoy" : `Ver sesión de fuerza (${p.items.length} ejercicios)`}</span><em>~${p.min} min</em></summary>
+      ${p.items.map((i) => `
+        <div class="rc-ex">
+          <div><b>${esc(i.name)}</b><span>${i.last ? `última: ${i.last.txt} · ${d(i.last.date)}` : "primera vez: empieza cómodo"}</span></div>
+          <em>${i.target}</em>
+        </div>`).join("")}
+      <p class="reco-why">${p.light ? "Fase de afinado: sin llegar al fallo, solo mantener." : "Descanso 1,5–2 min entre series. Si te sobran 2 repeticiones en todas, la próxima subirá sola."}</p>
+      <button class="btn primary full" id="rc-start">Empezar este entreno</button>
+    </details>`;
+}
+
 function recoHtml(r) {
   const dot = (w) => (w >= 2 ? "down" : w === 1 ? "warn" : "up");
   const more = r.why || r.sig.length || r.missing.length;
@@ -458,6 +582,7 @@ function recoHtml(r) {
         </div>
       </div>
       ${r.alt ? `<p class="reco-alt">${r.alt}</p>` : ""}
+      ${r.plan ? planHtml(r.plan, r.kind === "cali") : ""}
       ${r.tip ? `<p class="reco-tip"><i></i>${r.tip}</p>` : ""}
       ${pi >= 0 ? `
         <div class="phase">${PHASES.map(([k, l], i) => `<div class="${i < pi ? "past" : i === pi ? "now" : ""}"><i></i><span>${l}</span></div>`).join("")}</div>
@@ -503,6 +628,50 @@ function foodCardHtml(ate, t) {
 let hoyRange = 30;
 let editingCheckin = false;
 let checkin = {};
+
+// ejercicios + historial de los últimos 60 días para la sesión de fuerza
+async function loadGym(today) {
+  await loadExercises();
+  // añade una vez los ejercicios de fuerza para corredores si aún no están
+  const missing = RUNNER_EXERCISES.filter(([n]) => !exercises.some((e) => e.name === n));
+  if (missing.length) {
+    const { error } = await db.from("exercises").upsert(
+      missing.map(([name, family, progression_level, is_isometric]) => ({ name, family, progression_level, is_isometric })),
+      { onConflict: "name", ignoreDuplicates: true });
+    if (!error) await loadExercises(true);
+  }
+  const { data, error } = await db.from("workout_sets")
+    .select("exercise_id,set_number,reps,seconds,workouts!inner(date)")
+    .gte("workouts.date", addDays(today, -60));
+  check(error);
+  const by = {};
+  for (const x of data || []) {
+    const ex = exById(x.exercise_id);
+    const v = (ex?.is_isometric ? x.seconds : x.reps) || 0;
+    const k = x.exercise_id + "|" + x.workouts.date;
+    (by[k] ??= { exercise_id: x.exercise_id, date: x.workouts.date, sets: [] }).sets.push([x.set_number, v]);
+  }
+  const history = Object.values(by)
+    .map((h) => ({ exercise_id: h.exercise_id, date: h.date, vals: h.sets.sort((a, b) => a[0] - b[0]).map((z) => z[1]) }))
+    .sort((a, b) => b.date.localeCompare(a.date));
+  return { exercises, history };
+}
+
+// rellena el entreno con la sesión propuesta y abre la pantalla de apuntar
+function startPlannedWorkout(plan) {
+  if (!plan) return;
+  if (draft.blocks.length && !confirm("Ya tienes un entreno a medias. ¿Lo sustituyo por esta sesión?")) return;
+  draft = {
+    date: localISO(), rpe: "", notes: "",
+    blocks: plan.items.map((i) => ({
+      exercise_id: i.id,
+      sets: Array.from({ length: i.sets }, () => ({ reps: i.iso ? "" : String(i.num), seconds: i.iso ? String(i.num) : "", kg: "", rpe: "" })),
+    })),
+  };
+  saveDraft();
+  toast("Sesión cargada: ajusta lo que hagas de verdad");
+  openWorkout();
+}
 
 async function viewHoy() {
   const el = $("#view-hoy");
@@ -565,7 +734,8 @@ async function viewHoy() {
   const weekKm = (runs.data || []).reduce((s, r) => s + (r.distance_m || 0), 0) / 1000;
   const lastRun = (runs.data || [])[0];
 
-  const reco = recommendToday({ today, ck: todayCk, g, runs: rRuns.data || [], wos: rWos.data || [], daily: rDaily.data || [], race: rProf.data });
+  const gym = await loadGym(today).catch((e) => { console.error(e); return null; });
+  const reco = recommendToday({ today, ck: todayCk, g, runs: rRuns.data || [], wos: rWos.data || [], daily: rDaily.data || [], race: rProf.data, gym });
 
   el.innerHTML = `
     ${recoHtml(reco)}
@@ -633,6 +803,7 @@ async function viewHoy() {
   $("#ck-edit")?.addEventListener("click", () => { editingCheckin = true; viewHoy(); });
   $("#h-food").addEventListener("click", () => openView("comida"));
   $("#h-food-sum").addEventListener("click", () => openView("comida"));
+  $("#rc-start")?.addEventListener("click", () => startPlannedWorkout(reco.plan));
 
   const fab = $("#h-fab"), menu = $("#h-fab-menu");
   const setOpen = (v) => { fab.classList.toggle("open", v); menu.classList.toggle("hidden", !v); };

@@ -448,3 +448,17 @@ body.noscroll { overflow: hidden; }
 .unit-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
 .unit-list span { background: var(--field-2); border-radius: 999px; padding: 4px 4px 4px 10px; font-size: 13px; display: inline-flex; align-items: center; }
 .unit-list button { background: none; border: 0; color: var(--muted); cursor: pointer; padding: 2px 6px; }
+
+/* ---------- Hoy: sesión de fuerza dentro de la tarjeta de entreno ---------- */
+.rc-plan { margin-top: 14px; border-top: 1px solid #1f1f22; padding-top: 12px; }
+.rc-plan summary { display: flex; justify-content: space-between; align-items: baseline; cursor: pointer; list-style: none; font-size: 13px; font-weight: 700; }
+.rc-plan summary::-webkit-details-marker { display: none; }
+.rc-plan summary span::after { content: " ›"; color: var(--muted); }
+.rc-plan[open] summary span::after { content: ""; }
+.rc-plan summary em { font-style: normal; color: var(--muted); font-weight: 600; font-size: 12px; }
+.rc-ex { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 9px 0; border-bottom: 1px solid #1f1f22; }
+.rc-ex > div { min-width: 0; }
+.rc-ex b { display: block; font-size: 14px; font-weight: 700; }
+.rc-ex span { display: block; font-size: 11px; color: var(--muted); margin-top: 1px; }
+.rc-ex em { font-style: normal; font-size: 14px; font-weight: 800; color: var(--tc); white-space: nowrap; text-align: right; }
+.rc-plan .btn { margin-top: 12px; }
