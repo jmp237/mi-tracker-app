@@ -925,6 +925,7 @@ async function viewHoy() {
 
   const gym = await loadGym(today).catch((e) => { console.error(e); return null; });
   let reco = recommendToday({ today, ck: todayCk, g, runs: rRuns.data || [], wos: rWos.data || [], daily: rDaily.data || [], race: rProf.data, gym });
+  await loadPlan().catch(console.error);
   const claudeToday = planSessionFor(today);
   if (claudeToday) reco = recoFromClaude(reco, claudeToday);
 
@@ -2552,6 +2553,7 @@ function openProfile() {
 }
 
 async function viewPerfil() {
+  await loadPlan().catch(console.error);
   setBack(TITLES[prevView] || "Atrás");
   const el = $("#view-perfil");
   const [prof, weights] = await Promise.all([
@@ -2663,7 +2665,10 @@ const PLAN_FORMAT = `\`\`\`json
   "sesiones": [
     { "fecha": "AAAA-MM-DD", "tipo": "carrera", "subtipo": "suave | calidad | larga",
       "titulo": "Rodaje suave", "detalle": "8 km a 6:30–7:00 /km",
-      "pasos": [ { "nombre": "Calentamiento", "que": "2 km suave", "ritmo": "6:45 /km", "zona": "Z1–Z2" } ] },
+      "pasos": [ { "nombre": "Calentamiento", "km": 2, "ritmo": "6:40-7:00", "zona": "Z1–Z2" },
+                 { "nombre": "Series", "repeticiones": 5, "km": 1, "ritmo": "4:55-5:05", "zona": "Z4",
+                   "recuperacion": { "minutos": 2 } },
+                 { "nombre": "Vuelta a la calma", "km": 1, "ritmo": "6:40-7:00" } ] },
     { "fecha": "AAAA-MM-DD", "tipo": "fuerza", "titulo": "Tren superior",
       "ejercicios": [ { "nombre": "Dominadas", "series": 4, "reps": 8, "kg": -15 },
                       { "nombre": "Plancha", "series": 3, "segundos": 45 } ] },
@@ -2695,7 +2700,7 @@ function contextBlock({ today, p, weight, pr, runs, wos, target, days }) {
   L.push(`\n**Si me propones entrenamientos para los próximos días**, añade al final de tu respuesta un bloque JSON con este formato exacto para que pueda importarlo en mi app (una sesión por día; fechas reales a partir de ${today}):`);
   L.push(PLAN_FORMAT);
   const names = (exercises || []).map((e) => e.name);
-  if (names.length) L.push(`Para los ejercicios usa exactamente uno de estos nombres siempre que encaje: ${names.join(", ")}. Si propones uno nuevo, añade "familia": "empuje" | "tirón" | "pierna" | "core" | "skill".`);
+  if (names.length) L.push(`En las carreras, cada paso lleva "km" o "minutos" y el ritmo como "m:ss-m:ss" por km: así se envían a mi reloj Garmin como entrenamiento guiado. Para los ejercicios usa exactamente uno de estos nombres siempre que encaje: ${names.join(", ")}. Si propones uno nuevo, añade "familia": "empuje" | "tirón" | "pierna" | "core" | "skill".`);
   return L.join("\n");
 }
 
@@ -2720,7 +2725,79 @@ function parsePlan(text) {
   return null;
 }
 
-function planSessionFor(date) { return (getPlan()?.sesiones || []).find((x) => x.fecha === date) || null; }
+// ---------- plan en la base de datos (para que el robot lo mande al reloj) ----------
+let planRows = [];        // [{ date, tipo, titulo, data, garmin_status, garmin_workout_id }]
+let planInDb = true;
+
+async function loadPlan() {
+  const { data, error } = await db.from("planned_sessions")
+    .select("date,tipo,titulo,data,garmin_status,garmin_workout_id").eq("deleted", false).order("date");
+  if (error) {
+    // la tabla aún no existe: se usa el plan guardado en el móvil
+    planInDb = false;
+    planRows = (getPlan()?.sesiones || []).map((x) => ({ date: x.fecha, tipo: norm(x.tipo), titulo: x.titulo, data: x }));
+    return planRows;
+  }
+  planInDb = true;
+  planRows = data || [];
+  return planRows;
+}
+
+function planSessionFor(date) { return planRows.find((r) => r.date === date)?.data || null; }
+
+// pasos para el reloj: de los pasos estructurados de Claude o, si no hay, del texto del plan
+function paceRange(t) {
+  const m = String(t || "").match(/(\d{1,2}):(\d{2})\s*(?:[-–]\s*(\d{1,2}):(\d{2}))?/);
+  if (!m) return null;
+  const a = +m[1] * 60 + +m[2], b = m[3] ? +m[3] * 60 + +m[4] : null;
+  return b ? [Math.max(a, b), Math.min(a, b)] : [a + 5, a - 5];
+}
+const stepKind = (n) => { n = norm(n); return /calent/.test(n) ? "warmup" : /calma|enfri/.test(n) ? "cooldown" : /recup/.test(n) ? "recovery" : "run"; };
+const km = (v) => Math.round(parseFloat(String(v).replace(",", ".")) * 1000);
+
+function stepsFromDetail(d) {
+  let m;
+  if ((m = d.match(/^(\d+(?:[.,]\d+)?) km suaves? \+ (\d+) × (\d+(?:[.,]\d+)?) km a ([\d:]+) \/km(?: \((.+?)\))? \+ (\d+(?:[.,]\d+)?) km/))) {
+    const rec = m[5] || "";
+    const recStep = /km/.test(rec) ? { k: "recovery", dist: km((rec.match(/(\d+(?:[.,]\d+)?) km/) || [0, 1])[1]), desc: "Recuperación suave" }
+      : { k: "recovery", secs: Math.round(parseFloat((rec.match(/(\d+(?:[.,]\d+)?) min/) || [0, 2])[1]) * 60), desc: "Recuperación trotando" };
+    return [{ k: "warmup", dist: km(m[1]), desc: "Calentamiento suave" },
+      { k: "repeat", n: +m[2], steps: [{ k: "interval", dist: km(m[3]), pace: paceRange(m[4]), desc: "Serie" }, recStep] },
+      { k: "cooldown", dist: km(m[6]), desc: "Vuelta a la calma" }];
+  }
+  if ((m = d.match(/^(\d+) km suave \+ (\d+) × \((\d+) min [^/]+\/ (\d+) min [^)]+\) \+ (\d+) km/))) {
+    return [{ k: "warmup", dist: km(m[1]) }, { k: "repeat", n: +m[2], steps: [{ k: "interval", secs: +m[3] * 60, desc: "Alegre" }, { k: "recovery", secs: +m[4] * 60, desc: "Suave" }] }, { k: "cooldown", dist: km(m[5]) }];
+  }
+  if ((m = d.match(/^(\d+) km: los últimos (\d+) km a ([\d:]+) \/km, el resto a (.+)$/))) {
+    return [{ k: "run", dist: km(+m[1] - +m[2]), pace: paceRange(m[4]), desc: "Suave" }, { k: "interval", dist: km(m[2]), pace: paceRange(m[3]), desc: "Ritmo maratón" }];
+  }
+  if ((m = d.match(/^(\d+(?:[.,]\d+)?)(?:–(\d+))? km a (.+)$/))) {
+    const k = m[2] ? (parseFloat(m[1]) + +m[2]) / 2 : parseFloat(m[1].replace(",", "."));
+    return [{ k: "run", dist: Math.round(k * 1000), pace: paceRange(m[3]), desc: "Rodaje" }];
+  }
+  if ((m = d.match(/^(\d+)–(\d+) min/))) return [{ k: "run", secs: Math.round(((+m[1] + +m[2]) / 2) * 60), pace: paceRange(d), desc: "Rodaje" }];
+  return d ? [{ k: "run", desc: d.slice(0, 90) }] : [];
+}
+
+function garminSteps(s) {
+  const t = norm(s.tipo);
+  if (t !== "carrera" && t !== "running") return null;
+  const pasos = Array.isArray(s.pasos) ? s.pasos : [];
+  if (pasos.some((p) => p.km || p.minutos || p.repeticiones)) {
+    return pasos.map((p) => {
+      const step = { k: stepKind(p.nombre), dist: p.km ? km(p.km) : undefined, secs: !p.km && p.minutos ? Math.round(p.minutos * 60) : undefined,
+        pace: paceRange(p.ritmo), desc: [p.nombre, p.que, p.zona].filter(Boolean).join(" · ").slice(0, 90) };
+      if (+p.repeticiones > 1) {
+        const r = p.recuperacion || {};
+        return { k: "repeat", n: +p.repeticiones, steps: [{ ...step, k: "interval" },
+          { k: "recovery", dist: r.km ? km(r.km) : undefined, secs: !r.km ? Math.round((r.minutos || 2) * 60) : undefined, pace: paceRange(r.ritmo), desc: "Recuperación" }] };
+      }
+      return step;
+    });
+  }
+  return stepsFromDetail(s.detalle || "");
+}
+
 
 // convierte una sesión importada al formato de la tarjeta de Hoy (manteniendo tu estado de recuperación)
 function recoFromClaude(base, s) {
@@ -2728,7 +2805,7 @@ function recoFromClaude(base, s) {
   const sub = norm(s.subtipo);
   if (tipo === "carrera" || tipo === "running") {
     const kind = /calidad|series|umbral|tempo|ritmo/.test(sub) ? "hard" : /larga/.test(sub) ? "long" : "easy";
-    const steps = (s.pasos || []).map((x) => ({ name: x.nombre || "Bloque", what: x.que || "", pace: x.ritmo || "", zone: x.zona || "", hard: /z3|z4|z5/i.test(x.zona || "") }));
+    const steps = (s.pasos || []).map((x) => ({ name: x.nombre || "Bloque", what: x.que || [x.repeticiones > 1 ? `${x.repeticiones} ×` : "", x.km ? `${x.km} km` : x.minutos ? `${x.minutos} min` : "", x.recuperacion ? `(recuperación ${x.recuperacion.km ? x.recuperacion.km + " km" : (x.recuperacion.minutos || 2) + " min"})` : ""].filter(Boolean).join(" "), pace: x.ritmo ? `${x.ritmo} /km` : "", zone: x.zona || "", hard: /z3|z4|z5/i.test(x.zona || "") || +x.repeticiones > 1 }));
     const runPlan = steps.length ? { steps, km: Number(s.km) || 0, min: Number(s.minutos) || 0, tips: s.consejos ? [].concat(s.consejos) : [] } : buildRunPlan({ kind, detail: s.detalle || "" }, "", null);
     return { ...base, title: s.titulo || "Carrera", detail: s.detalle || "", kind, runPlan, plan: null, why: s.motivo || "Sesión de tu plan de Claude.", alt: `La app recomendaba: ${base.title}.`, fromClaude: true };
   }
@@ -2750,9 +2827,9 @@ function recoFromClaude(base, s) {
 }
 
 function importHtml() {
-  const plan = getPlan();
   const today = localISO();
-  const next = (plan?.sesiones || []).filter((x) => x.fecha >= today);
+  const next = planRows.filter((x) => x.date >= today);
+  const watch = (x) => x.tipo !== "carrera" ? "" : x.garmin_workout_id ? " · ⌚ en el reloj" : String(x.garmin_status || "").startsWith("error") ? " · ⌚ error" : planInDb ? " · ⌚ pendiente" : "";
   return `
     <h2 class="section-title">Importar plan de Claude</h2>
     <p class="note" style="margin-top:4px">Cuando Claude te proponga entrenos, copia su respuesta entera (o solo el bloque JSON) y pégala aquí. Cada día, la tarjeta de Hoy te mostrará la sesión del plan.</p>
@@ -2761,21 +2838,28 @@ function importHtml() {
       <button class="btn primary full" id="im-go">Importar</button>
       <button class="btn outline full" id="im-paste">Pegar del portapapeles</button>
     </div>
-    ${plan ? `
+    ${planRows.length ? `
       <div class="routine" style="margin-top:14px">
         <div class="rt-head"><b>Plan cargado</b><button class="btn link muted" id="im-del">Borrar plan</button></div>
-        <div class="rt-list">${next.length ? next.slice(0, 14).map((x) => `<span><b>${niceDate(x.fecha)} · ${esc(x.titulo || x.tipo)}</b><em>${esc(x.tipo || "")}</em></span>`).join("") : `<span><b>No quedan sesiones futuras</b><em></em></span>`}</div>
-      </div>` : ""}`;
+        <div class="rt-list">${next.length ? next.slice(0, 14).map((x) => `<span><b>${niceDate(x.date)} · ${esc(x.titulo || x.tipo)}</b><em>${esc(x.tipo || "")}${watch(x)}</em></span>`).join("") : `<span><b>No quedan sesiones futuras</b><em></em></span>`}</div>
+      </div>
+      ${planInDb ? `<p class="note">Las carreras del plan se envían a tu reloj en la próxima sincronización (L-V 10:30, sáb 14:00, dom 13:30). Ábrelas en el reloj en Entrenamiento → Calendario.</p>` : `<p class="note">El plan está guardado solo en este móvil: falta crear la tabla en Supabase para mandarlo al reloj.</p>`}` : ""}`;
 }
 
 function bindImport() {
   const doImport = async (text) => {
     const ses = parsePlan(text);
     if (!ses) return toast("No encuentro un plan válido en el texto");
-    const plan = getPlan();
-    const merged = new Map((plan?.sesiones || []).map((x) => [x.fecha, x]));
-    ses.forEach((x) => merged.set(x.fecha, x));
-    setPlan({ imported_at: new Date().toISOString(), sesiones: [...merged.values()].sort((a, b) => a.fecha.localeCompare(b.fecha)) });
+    const rows = ses.map((x) => ({ date: x.fecha, tipo: norm(x.tipo) === "running" ? "carrera" : norm(x.tipo), titulo: x.titulo || null, data: x,
+      garmin: garminSteps(x), deleted: false, garmin_status: garminSteps(x) ? "pendiente" : null }));
+    const { error } = await db.from("planned_sessions").upsert(rows, { onConflict: "date" });
+    if (error) {
+      // sin tabla todavía: se guarda en el móvil
+      const plan = getPlan();
+      const merged = new Map((plan?.sesiones || []).map((x) => [x.fecha, x]));
+      ses.forEach((x) => merged.set(x.fecha, x));
+      setPlan({ imported_at: new Date().toISOString(), sesiones: [...merged.values()].sort((a, b) => a.fecha.localeCompare(b.fecha)) });
+    }
     toast(`Plan importado: ${ses.length} ${ses.length === 1 ? "sesión" : "sesiones"}`);
     viewPerfil();
   };
@@ -2784,7 +2868,12 @@ function bindImport() {
     try { const t = await navigator.clipboard.readText(); $("#im-text").value = t; doImport(t); }
     catch { toast("No se pudo leer el portapapeles: pégalo a mano en el cuadro"); }
   });
-  $("#im-del")?.addEventListener("click", () => { if (confirm("¿Borrar el plan importado?")) { setPlan(null); viewPerfil(); } });
+  $("#im-del")?.addEventListener("click", async () => {
+    if (!confirm("¿Borrar el plan importado? También se quitará del reloj en la próxima sincronización.")) return;
+    setPlan(null);
+    if (planInDb) { const { error } = await db.from("planned_sessions").update({ deleted: true }).eq("deleted", false); check(error); }
+    viewPerfil();
+  });
 }
 
 let exportDays = 28;
