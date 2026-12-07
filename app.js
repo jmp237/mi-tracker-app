@@ -692,7 +692,7 @@ function phaseTimelineHtml(raceDate, today, label, mini = false) {
   const total = dn(raceDate) - dn(start) + 1;
   const t = dn(today);
   const pos = Math.min(100, Math.max(0, ((t - dn(start) + 0.5) / total) * 100));
-  const weekNo = Math.floor((t - dn(start)) / 7) + 1, weeks = Math.ceil(total / 7);
+  const weekNo = Math.floor((t - dn(start)) / 7) + 1, weeks = Math.round(total / 7);
   const len = (a, b) => dn(b) - dn(a) + 1;
   const wk = (n) => (n < 7 ? `${n} días` : `${Math.round(n / 7)} sem`);
   if (mini) return `
@@ -752,10 +752,10 @@ function recoHtml(r) {
   const RUN = { easy: 1, long: 1, hard: 1, race: 1 };
   const todo = [];
   if (RUN[r.kind]) todo.push(["run", "Carrera"]);
-  if (r.plan) todo.push(["str", `Fuerza: ${r.plan.name.toLowerCase()}`]);
+  if (r.plan) todo.push(["str", `Fuerza · ${r.plan.type === "legs" ? "piernas" : r.plan.type === "upper" ? "tren sup." : "completa"}${r.kind !== "cali" ? " (opcional)" : ""}`]);
   if (r.kind === "rest") todo.push(["rest", "Descanso"]);
   if (r.kind === "cali" && !r.plan) todo.push(["str", "Fuerza"]);
-  const todoHtml = todo.length ? `<div class="rc-todo"><span>Hoy toca</span>${todo.map(([k, t], i) => `${i ? "<em>+</em>" : ""}<b class="td-${k}">${t}</b>`).join("")}${r.plan && r.kind !== "cali" ? `<small>(opcional, después)</small>` : ""}</div>` : "";
+  const todoHtml = todo.length ? `<div class="rc-todo"><span>Hoy toca</span>${todo.map(([k, t], i) => `${i ? "<em>+</em>" : ""}<b class="td-${k}">${t}</b>`).join("")}</div>` : "";
   return `
     <h2 class="section-title reco-h">Entreno de hoy <span class="reco-state ${r.state[0]}"><i></i>${r.state[1]}</span></h2>
     <div class="reco compact ${cls}" data-open-plan role="button" tabindex="0">
