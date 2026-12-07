@@ -809,6 +809,128 @@ let hoyRange = 30;
 let editingCheckin = false;
 let checkin = {};
 
+// =====================================================================
+// CALENDARIO: lo que toca cada día (plan importado) y lo que hiciste (reloj + calistenia)
+// =====================================================================
+const CAL_KIND = (tipo) => { const t = norm(tipo); return t === "carrera" || t === "running" ? "run" : t === "fuerza" || t === "calistenia" ? "str" : t === "descanso" ? "rest" : ""; };
+const WD = ["L", "M", "X", "J", "V", "S", "D"];
+
+async function loadDone(from, to) {
+  const [acts, wos] = await Promise.all([
+    db.from("garmin_activities").select("date,type,name,distance_m,duration_s").gte("date", from).lte("date", to),
+    db.from("workouts").select("id,date,workout_sets(exercise_id)").gte("date", from).lte("date", to),
+  ]);
+  const done = {};
+  for (const a of acts.data || []) {
+    const d = (done[a.date] ??= { runs: [], other: [], wos: [] });
+    (/running/i.test(a.type || "") ? d.runs : d.other).push(a);
+  }
+  for (const w of wos.data || []) (done[w.date] ??= { runs: [], other: [], wos: [] }).wos.push(w);
+  return done;
+}
+
+function dayMarks(date, done) {
+  const p = planRows.find((r) => r.date === date);
+  const d = done[date];
+  const k = p ? CAL_KIND(p.tipo) : "";
+  const did = d && (d.runs.length || d.wos.length || d.other.length);
+  return `<span class="cd-marks">${k ? `<i class="cd-${k}"></i>` : ""}${did ? `<b class="cd-done">✓</b>` : ""}</span>`;
+}
+
+function weekStripHtml(today, done) {
+  const mon = mondayOf(today);
+  return `
+    <div class="cal-week">
+      <div class="cw-head"><span>Esta semana</span><button class="btn link" id="cal-open">Calendario ›</button></div>
+      <div class="cw-days">${[0, 1, 2, 3, 4, 5, 6].map((i) => {
+        const d = addDays(mon, i);
+        return `<button class="cw-day ${d === today ? "today" : ""} ${d < today ? "past" : ""}" data-day="${d}"><span>${WD[i]}</span><b>${Number(d.slice(8))}</b>${dayMarks(d, done)}</button>`;
+      }).join("")}</div>
+    </div>`;
+}
+
+let calMonth = null;
+async function openCalendar(focus) {
+  const today = localISO();
+  calMonth = (focus || today).slice(0, 7);
+  const sh = $("#sheet");
+  sh.classList.remove("hidden");
+  document.body.classList.add("noscroll");
+  await renderCalendar(focus || today);
+}
+
+async function renderCalendar(selected) {
+  const sh = $("#sheet");
+  const today = localISO();
+  const first = calMonth + "-01";
+  const start = mondayOf(first);
+  const last = addDays(localISO(new Date(+calMonth.slice(0, 4), +calMonth.slice(5, 7), 0)), 0);
+  const end = addDays(mondayOf(last), 6);
+  const done = await loadDone(start, end);
+  const title = new Date(first + "T12:00").toLocaleDateString("es-ES", { month: "long", year: "numeric" });
+  const cells = [];
+  for (let d = start; d <= end; d = addDays(d, 1)) cells.push(d);
+  sh.innerHTML = `
+    <div class="sheet-head"><b>Calendario</b><button class="icon-btn" id="sh-close" aria-label="Cerrar">✕</button></div>
+    <div class="sheet-body">
+      <div class="cal-nav"><button id="cal-prev" aria-label="Mes anterior">‹</button><b>${cap(title)}</b><button id="cal-next" aria-label="Mes siguiente">›</button></div>
+      <div class="cal-grid">
+        ${WD.map((w) => `<span class="cal-wd">${w}</span>`).join("")}
+        ${cells.map((d) => `<button class="cal-day ${d.slice(0, 7) !== calMonth ? "out" : ""} ${d === today ? "today" : ""} ${d === selected ? "sel" : ""}" data-day="${d}"><b>${Number(d.slice(8))}</b>${dayMarks(d, done)}</button>`).join("")}
+      </div>
+      <div class="cal-legend"><span><i class="cd-run"></i>Carrera</span><span><i class="cd-str"></i>Fuerza</span><span><i class="cd-rest"></i>Descanso</span><span><b class="cd-done">✓</b>Hecho</span></div>
+      <div id="cal-detail">${dayDetailHtml(selected, done)}</div>
+    </div>`;
+  $("#sh-close").addEventListener("click", closeSheet);
+  $("#cal-prev").addEventListener("click", () => { const d = new Date(calMonth + "-15T12:00"); d.setMonth(d.getMonth() - 1); calMonth = localISO(d).slice(0, 7); renderCalendar(calMonth + "-01"); });
+  $("#cal-next").addEventListener("click", () => { const d = new Date(calMonth + "-15T12:00"); d.setMonth(d.getMonth() + 1); calMonth = localISO(d).slice(0, 7); renderCalendar(calMonth + "-01"); });
+  sh.querySelectorAll(".cal-day").forEach((b) => b.addEventListener("click", () => {
+    sh.querySelectorAll(".cal-day").forEach((x) => x.classList.toggle("sel", x === b));
+    $("#cal-detail").innerHTML = dayDetailHtml(b.dataset.day, done);
+    bindDayDetail();
+  }));
+  bindDayDetail();
+}
+
+function dayDetailHtml(date, done) {
+  const p = planRows.find((r) => r.date === date);
+  const s = p?.data;
+  const d = done[date];
+  const parts = [];
+  if (s) {
+    const k = CAL_KIND(s.tipo);
+    let body = "";
+    if (k === "run") {
+      const steps = (s.pasos || []).map((x) => `<div class="cdd-step"><b>${esc(x.nombre || "")}</b><span>${[x.repeticiones > 1 ? `${x.repeticiones} ×` : "", x.km ? `${x.km} km` : x.minutos ? `${x.minutos} min` : "", x.ritmo ? `a ${esc(x.ritmo)} /km` : "", x.zona ? `· ${esc(x.zona)}` : "", x.recuperacion ? `(rec. ${x.recuperacion.km ? x.recuperacion.km + " km" : (x.recuperacion.minutos || 2) + " min"})` : ""].filter(Boolean).join(" ")}</span></div>`).join("");
+      body = `${s.detalle ? `<p class="cdd-text">${esc(s.detalle)}</p>` : ""}${steps}
+        <p class="cdd-watch">${p.garmin_workout_id ? "⌚ En tu reloj (Entrenamiento → Calendario)" : String(p.garmin_status || "").startsWith("error") ? "⌚ No se pudo enviar al reloj" : "⌚ Se enviará al reloj en la próxima sincronización"}</p>`;
+    } else if (k === "str") {
+      body = (s.ejercicios || []).map((e) => `<div class="cdd-step"><b>${esc(e.nombre)}</b><span>${e.series || 3} × ${e.segundos != null ? `${e.segundos} s` : e.reps || "?"}${e.kg ? ` (${kgTxt(+e.kg)})` : ""}</span></div>`).join("")
+        + (date >= localISO() ? `<button class="btn primary full" id="cdd-start" data-date="${date}" style="margin-top:10px">Empezar este entreno</button>` : "");
+    } else body = s.detalle ? `<p class="cdd-text">${esc(s.detalle)}</p>` : "";
+    parts.push(`<div class="cdd-block"><div class="cdd-h"><i class="cd-${k}"></i><b>${esc(s.titulo || s.tipo)}</b><em>Plan</em></div>${body}</div>`);
+  }
+  if (d) {
+    const items = [
+      ...d.runs.map((a) => `🏃 ${num((a.distance_m || 0) / 1000, 1)} km · ${hm(a.duration_s)} · ${fmtPace(paceSec(a.duration_s, a.distance_m))} /km`),
+      ...d.wos.map((w) => `💪 Calistenia · ${(w.workout_sets || []).length} series`),
+      ...d.other.map((a) => `⌚ ${esc(a.name || a.type)} · ${hm(a.duration_s)}`),
+    ];
+    if (items.length) parts.push(`<div class="cdd-block"><div class="cdd-h"><b class="cd-done">✓</b><b>Hecho</b></div>${items.map((t) => `<div class="cdd-step"><span>${t}</span></div>`).join("")}</div>`);
+  }
+  return `<h3 class="ps-h">${niceDate(date)}</h3>${parts.join("") || `<p class="note">Nada planificado ni registrado este día.</p>`}`;
+}
+
+function bindDayDetail() {
+  $("#cdd-start")?.addEventListener("click", (e) => {
+    const s = planSessionFor(e.currentTarget.dataset.date);
+    if (!s) return;
+    const r = recoFromClaude({ title: "", state: ["up", ""], sig: [], missing: [] }, s);
+    closeSheet();
+    startPlannedWorkout(r.plan);
+  });
+}
+
 // ejercicios + historial de los últimos 60 días para la sesión de fuerza
 async function loadGym(today) {
   await loadExercises();
@@ -927,9 +1049,11 @@ async function viewHoy() {
   let reco = recommendToday({ today, ck: todayCk, g, runs: rRuns.data || [], wos: rWos.data || [], daily: rDaily.data || [], race: rProf.data, gym });
   await loadPlan().catch(console.error);
   const claudeToday = planSessionFor(today);
+  const weekDone = await loadDone(mondayOf(today), addDays(mondayOf(today), 6)).catch(() => ({}));
   if (claudeToday) reco = recoFromClaude(reco, claudeToday);
 
   el.innerHTML = `
+    ${weekStripHtml(today, weekDone)}
     ${recoHtml(reco)}
 
     <h2 class="section-title">Comida hoy <button id="h-food" class="btn link">Ver todo ›</button></h2>
@@ -997,6 +1121,8 @@ async function viewHoy() {
   $("#h-food-sum").addEventListener("click", () => openView("comida"));
   $("#rc-start")?.addEventListener("click", () => startPlannedWorkout(reco.plan));
   $("[data-open-plan]")?.addEventListener("click", () => openPlanSheet(reco));
+  $("#cal-open").addEventListener("click", () => openCalendar(today));
+  el.querySelectorAll(".cw-day").forEach((b) => b.addEventListener("click", () => openCalendar(b.dataset.day)));
 
   const fab = $("#h-fab"), menu = $("#h-fab-menu");
   const setOpen = (v) => { fab.classList.toggle("open", v); menu.classList.toggle("hidden", !v); };
