@@ -338,6 +338,122 @@ function strengthPlan({ today, phaseKey, noLegs = false, short = false, exercise
   return { type, name: comp.name, focus: comp.focus, items, min, light };
 }
 
+// ---------------------------------------------------------------------
+// Planning detallado de una carrera: calentamiento, bloque principal y vuelta a la calma,
+// con km, ritmo, zona y duración estimada (sale del texto del plan + tus ritmos)
+// ---------------------------------------------------------------------
+function buildRunPlan(r, easy, easyMid) {
+  const d = r.detail || "";
+  const sec = (p) => { const [a, b] = p.split(":").map(Number); return a * 60 + b; };
+  const ez = easyMid || 400; // s/km si no hay predicción
+  const steps = [];
+  let km = 0, s = 0, m;
+  const add = (name, what, pace, zone, kms, secs, hard = false) => { steps.push({ name, what, pace, zone, hard }); km += kms || 0; s += secs || 0; };
+  if ((m = d.match(/^(\d+) km suave \+ (\d+) × (\d+) km a ([\d:]+) \/km(?: \((.+?)\))? \+ (\d+) km$/))) {
+    const [, w, n, dk, p, rec, c] = m, N = +n, D = +dk;
+    add("Calentamiento", `${w} km suave + 4 aceleraciones de 20 s`, easy, "Z1–Z2", +w, +w * ez + 120);
+    const recKm = /1 km/.test(rec || "") ? 1 : 0;
+    add("Bloque principal", `${N} × ${D} km`, `${p} /km`, D >= 3 ? "Z3" : "Z4", N * D, N * D * sec(p), true);
+    add("Recuperación entre series", rec || "2 min trotando suave", rec && recKm ? easy : "trote muy suave", "Z1–Z2", (N - 1) * recKm, (N - 1) * (recKm ? ez : 120));
+    add("Vuelta a la calma", `${c} km muy suave + 5 min estirando`, easy, "Z1", +c, +c * ez + 300);
+  } else if ((m = d.match(/^(\d+) km suave \+ (\d+) × \((.+)\) \+ (\d+) km$/))) {
+    const [, w, n, blk, c] = m;
+    add("Calentamiento", `${w} km suave`, easy, "Z1–Z2", +w, +w * ez);
+    add("Bloque principal", `${n} × (${blk})`, "alegre = algo más rápido que maratón, sin agonizar", "Z3 en lo alegre", +n * 0.45, +n * 180, true);
+    add("Vuelta a la calma", `${c} km suave`, easy, "Z1", +c, +c * ez + 300);
+  } else if ((m = d.match(/^(\d+) km suaves \+ (\d+) × 20 s rápidos/))) {
+    const [, k, n] = m;
+    add("Rodaje", `${k} km suaves`, easy, "Z1–Z2", +k, +k * ez);
+    add("Progresivos", `${n} × 20 s rápidos, 1 min andando entre medias`, "rápido pero relajado, técnica", "—", 0.6, +n * 80, true);
+    add("Vuelta a la calma", "5 min andando + estirar", "", "Z1", 0, 300);
+  } else if ((m = d.match(/^(\d+) km: los últimos (\d+) km a ([\d:]+) \/km, el resto a (.+)$/))) {
+    const [, k, f, p] = m;
+    add("Primeros km", `${+k - +f} km suaves (el primero aún más lento)`, easy, "Z2", +k - +f, (+k - +f) * ez);
+    add("Final a ritmo maratón", `${f} km`, `${p} /km`, "Z3", +f, +f * sec(p), true);
+    add("Vuelta a la calma", "5–10 min andando + estirar", "", "Z1", 0, 450);
+  } else if ((m = d.match(/^(\d+)(?:–(\d+))? km a (.+)$/))) {
+    const k = m[2] ? (+m[1] + +m[2]) / 2 : +m[1];
+    add("Empieza", "1 km aún más lento de lo normal", easy, "Z1", 1, ez + 20);
+    add("Rodaje", `${Math.max(0, k - 1)} km constantes`, easy, r.kind === "long" ? "Z2" : "Z1–Z2", k - 1, (k - 1) * ez);
+    add("Vuelta a la calma", "5 min andando + estirar gemelos, isquios y cuádriceps", "", "Z1", 0, 300);
+  } else if ((m = d.match(/^(\d+)–(\d+) min/))) {
+    const mins = (+m[1] + +m[2]) / 2;
+    add("Rodaje", d, easy, "Z1–Z2", (mins * 60) / ez, mins * 60);
+  } else {
+    add("Plan", d, "", "", 0, 0);
+  }
+  const TIPS = {
+    easy: ["Tienes que poder hablar en frases completas todo el rato.", "Si el pulso pasa a Z3, baja el ritmo aunque parezca muy lento: hoy suma base, no velocidad."],
+    long: ["Lleva agua. Si pasas de 75 min, toma un gel cada 30–40 min (practica lo que usarás en la maratón).", "Sal más lento de lo que te pide el cuerpo: la segunda mitad debe salir igual o un poco más rápida."],
+    hard: ["Calienta bien antes del bloque principal.", "Clava el ritmo indicado, no más rápido: la última serie tiene que salir igual que la primera."],
+    race: ["Desayuna 3 h antes lo que hayas probado en entrenos.", "Primeros 10 km a ritmo o un pelo más lento; gel cada 30–40 min y agua en cada avituallamiento."],
+  };
+  return { steps, km: Math.round(km * 10) / 10, min: Math.round(s / 60), tips: TIPS[r.kind] || [] };
+}
+
+// técnica básica de los ejercicios más habituales
+const EX_CUES = {
+  "Sentadilla búlgara": "Pie de atrás sobre un banco. Baja recto hasta que la rodilla de atrás casi toque el suelo; la de delante no se va hacia dentro.",
+  "Peso muerto a una pierna": "Cadera atrás y espalda recta; la pierna libre sube alineada con el tronco. Lento, buscando equilibrio.",
+  "Elevación de gemelos a una pierna": "En el borde de un escalón: baja del todo el talón y sube al máximo, 1 s arriba. Clave para Aquiles y gemelos.",
+  "Step-up a banco": "Sube empujando solo con la pierna de arriba, sin impulsarte con la de abajo. Baja controlando.",
+  "Puente de glúteo a una pierna": "Talón cerca del glúteo, sube la cadera hasta alinear rodilla-cadera-hombro y aprieta 1 s.",
+  "Plancha lateral": "Cuerpo en línea recta, cadera arriba; codo bajo el hombro.",
+  "Plancha": "Glúteos y abdomen apretados, sin hundir la zona lumbar.",
+  "Dominadas": "Desde brazos estirados hasta barbilla por encima de la barra. Con banda: apunta −kg de la banda.",
+  "Fondos en paralelas": "Baja hasta que el hombro quede a la altura del codo; codos hacia atrás, no abiertos.",
+  "Remo australiano": "Cuerpo recto como una tabla; lleva el pecho a la barra juntando escápulas.",
+  "Flexiones": "Manos a la anchura de hombros, codos a ~45°, pecho casi al suelo.",
+  "Curl de bíceps": "Codos pegados al cuerpo, sin balancearte; baja lento.",
+  "Fondos de tríceps": "Codos hacia atrás, baja hasta 90° y sube sin bloquear del todo.",
+  "Dragon flag (progresión)": "Desde arriba, baja lo más lento que puedas con el cuerpo recto; si se arquea, encoge las piernas.",
+};
+
+function planSheetHtml(r) {
+  const bits = [];
+  if (r.runPlan) {
+    const p = r.runPlan;
+    bits.push(`
+      <div class="ps-sum">${p.km ? `<div><b>≈ ${num(p.km, p.km % 1 ? 1 : 0)}</b><span>km</span></div>` : ""}${p.min ? `<div><b>≈ ${p.min}</b><span>min</span></div>` : ""}<div><b>${r.kind === "hard" ? "Calidad" : r.kind === "long" ? "Larga" : "Suave"}</b><span>tipo</span></div></div>
+      <div class="ps-steps">${p.steps.map((s, i) => `
+        <div class="ps-step ${s.hard ? "hard" : ""}">
+          <i>${i + 1}</i>
+          <div><b>${s.name}</b><span>${s.what}</span>${s.pace || s.zone ? `<em>${[s.pace, s.zone].filter((x) => x && x !== "—").join(" · ")}</em>` : ""}</div>
+        </div>`).join("")}</div>
+      ${p.tips.length ? `<div class="ps-tips">${p.tips.map((t) => `<p>${t}</p>`).join("")}</div>` : ""}`);
+  }
+  if (r.plan) {
+    const p = r.plan;
+    bits.push(`
+      ${r.runPlan ? `<h3 class="ps-h">Después: fuerza · ${p.name.toLowerCase()}</h3>` : ""}
+      <div class="ps-sum"><div><b>≈ ${p.min}</b><span>min</span></div><div><b>${p.items.length}</b><span>ejercicios</span></div><div><b>1,5–2'</b><span>descanso</span></div></div>
+      <div class="ps-steps">
+        <div class="ps-step"><i>0</i><div><b>Calentamiento</b><span>5 min de movilidad (cadera, tobillos, hombros) + 1 serie fácil del primer ejercicio</span></div></div>
+        ${p.items.map((it, i) => `
+        <div class="ps-step hard">
+          <i>${i + 1}</i>
+          <div><b>${esc(it.name)} <strong>${it.target}</strong></b>
+            <span>${EX_CUES[it.name] || "Técnica limpia; para 1–2 repeticiones antes del fallo."}</span>
+            ${it.last ? `<em>Última vez: ${it.last.txt}</em>` : `<em>Primera vez: empieza cómodo</em>`}</div>
+        </div>`).join("")}
+      </div>
+      <button class="btn primary full" id="ps-start" style="margin-top:14px">Empezar este entreno</button>`);
+  }
+  if (!bits.length) bits.push(`<p class="reco-why">${r.detail}</p>${r.why ? `<p class="reco-why">${r.why}</p>` : ""}`);
+  return `
+    <div class="sheet-head"><b>${r.title}</b><button class="icon-btn" id="sh-close" aria-label="Cerrar">✕</button></div>
+    <div class="sheet-body plan-sheet">${bits.join("")}${r.why && (r.runPlan || r.plan) ? `<p class="reco-why" style="margin-top:14px">${r.why}</p>` : ""}</div>`;
+}
+
+function openPlanSheet(r) {
+  const sh = $("#sheet");
+  sh.innerHTML = planSheetHtml(r);
+  sh.classList.remove("hidden");
+  document.body.classList.add("noscroll");
+  $("#sh-close").addEventListener("click", closeSheet);
+  $("#ps-start")?.addEventListener("click", () => { closeSheet(); startPlannedWorkout(r.plan); });
+}
+
 // Fases hasta la carrera (días que faltan → fase, tope de tirada larga, cada cuántos días toca calidad)
 function racePhase(daysTo) {
   if (daysTo == null || daysTo < -14) return { key: "none", name: "", longCap: 30, hardGap: 3 };
@@ -523,6 +639,8 @@ function recommendToday({ today, ck, g, runs, wos, daily, race, gym }) {
   const missing = [];
   if (!ck?.energy) missing.push("haz el check-in");
   if (!g.sleep_seconds) missing.push("duerme con el reloj puesto (sueño, HRV y pulso en reposo)");
+  const RUNK = { easy: 1, long: 1, hard: 1, race: 1 };
+  if (RUNK[r.kind]) r.runPlan = buildRunPlan(r, easy, mp ? mp + 47 : null);
   return { ...r, label, phaseKey: phase.key, raceDate: daysTo != null && daysTo >= 0 ? race.race_date : null, today, state, sig: sig.sort((a, b) => b.w - a.w), tip, missing };
 }
 
@@ -617,13 +735,13 @@ function recoHtml(r) {
     <h2 class="section-title reco-h">Entreno de hoy <span class="reco-state ${r.state[0]}"><i></i>${r.state[1]}</span></h2>
     <div class="reco ${cls}">
       ${todoHtml}
-      <div class="rc-body">
+      <div class="rc-body" ${r.runPlan || r.plan ? 'data-open-plan role="button" tabindex="0"' : ""}>
         <div class="rc-badge">
           <div class="rc-ic">${icon(ic)}</div>
           ${stats ? `<b>${stats[0][0]}</b><span>${stats[0][1]}</span>` : `<span class="rc-kind">${kindName}</span>`}
         </div>
         <div class="rc-right">
-          <div class="rc-title">${r.title}</div>
+          <div class="rc-title">${r.title}${r.runPlan || r.plan ? '<span class="rc-more">Ver plan ›</span>' : ""}</div>
           ${rows.length ? rows.map(([l, v]) => `<div class="rc-row"><span>${l}</span><b>${v}</b></div>`).join("")
             : `<div class="rc-detail">${r.detail}</div>`}
         </div>
@@ -850,6 +968,7 @@ async function viewHoy() {
   $("#h-food").addEventListener("click", () => openView("comida"));
   $("#h-food-sum").addEventListener("click", () => openView("comida"));
   $("#rc-start")?.addEventListener("click", () => startPlannedWorkout(reco.plan));
+  $("[data-open-plan]")?.addEventListener("click", () => openPlanSheet(reco));
 
   const fab = $("#h-fab"), menu = $("#h-fab-menu");
   const setOpen = (v) => { fab.classList.toggle("open", v); menu.classList.toggle("hidden", !v); };

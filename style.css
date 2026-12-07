@@ -514,3 +514,25 @@ body.noscroll { overflow: hidden; }
 .td-str { background: rgba(90, 200, 250, .14); color: var(--c-prot); }
 .td-rest { background: rgba(142, 155, 181, .16); color: #b4bfd6; }
 .row .del.edit { font-size: 17px; color: var(--muted); padding: 4px 8px; }
+
+/* ---------- Hoy: planning del entreno (hoja) ---------- */
+[data-open-plan] { cursor: pointer; }
+[data-open-plan]:active { opacity: .85; }
+.rc-more { display: block; font-size: 12px; font-weight: 700; color: var(--tc); margin-top: 2px; }
+.plan-sheet { padding-bottom: 30px; }
+.ps-h { font-size: 16px; margin: 22px 0 4px; }
+.ps-sum { display: flex; gap: 8px; margin-top: 8px; }
+.ps-sum > div { flex: 1; background: var(--field); border-radius: 14px; padding: 10px 12px; }
+.ps-sum b { display: block; font-size: 20px; font-weight: 800; letter-spacing: -0.02em; }
+.ps-sum span { font-size: 11px; color: var(--muted); font-weight: 600; }
+.ps-steps { margin-top: 14px; display: grid; gap: 0; }
+.ps-step { display: grid; grid-template-columns: 28px 1fr; gap: 12px; padding: 12px 0; border-bottom: 1px solid #1f1f22; position: relative; }
+.ps-step i { width: 26px; height: 26px; border-radius: 50%; background: #1f1f22; color: var(--muted); font-style: normal; font-size: 12px; font-weight: 800; display: grid; place-items: center; }
+.ps-step.hard i { background: var(--up); color: #000; }
+.ps-step b { display: block; font-size: 15px; }
+.ps-step b strong { color: var(--up); margin-left: 6px; white-space: nowrap; }
+.ps-step span { display: block; font-size: 13px; color: #d1d1d6; margin-top: 2px; line-height: 1.4; }
+.ps-step em { display: block; font-style: normal; font-size: 12px; color: var(--muted); margin-top: 3px; font-weight: 600; }
+.ps-tips { margin-top: 14px; background: rgba(255, 192, 67, .07); border-radius: 14px; padding: 10px 12px; }
+.ps-tips p { font-size: 13px; color: #e5d4a8; line-height: 1.4; }
+.ps-tips p + p { margin-top: 6px; }
