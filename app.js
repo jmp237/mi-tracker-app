@@ -757,7 +757,7 @@ function recoHtml(r) {
   if (r.kind === "cali" && !r.plan) todo.push(["str", "Fuerza"]);
   const todoHtml = todo.length ? `<div class="rc-todo"><span>Hoy toca</span>${todo.map(([k, t], i) => `${i ? "<em>+</em>" : ""}<b class="td-${k}">${t}</b>`).join("")}</div>` : "";
   return `
-    <h2 class="section-title reco-h">Entreno de hoy <span class="reco-state ${r.state[0]}"><i></i>${r.state[1]}</span></h2>
+    <h2 class="section-title reco-h">${r.fromClaude ? "Plan de Claude" : "Entreno de hoy"} <span class="reco-state ${r.state[0]}"><i></i>${r.state[1]}</span></h2>
     <div class="reco compact ${cls}" data-open-plan role="button" tabindex="0">
       ${todoHtml}
       <div class="rc-body">
@@ -838,14 +838,23 @@ async function loadGym(today) {
 }
 
 // rellena el entreno con la sesión propuesta y abre la pantalla de apuntar
-function startPlannedWorkout(plan) {
+async function startPlannedWorkout(plan) {
   if (!plan) return;
+  const missing = plan.items.filter((i) => !i.id);
+  if (missing.length) {
+    const { data, error } = await db.from("exercises").upsert(
+      missing.map((i) => ({ name: i.name, family: FAMILY_ORDER.includes(i.family) ? i.family : "empuje", is_isometric: i.iso })),
+      { onConflict: "name" }).select("id,name");
+    check(error);
+    await loadExercises(true);
+    for (const i of missing) i.id = data.find((d) => d.name === i.name)?.id || exercises.find((e) => e.name === i.name)?.id;
+  }
   if (draft.blocks.length && !draft.auto && !confirm("Ya tienes un entreno a medias. ¿Lo sustituyo por esta sesión?")) return;
   draft = {
     date: localISO(), rpe: "", notes: "",
     blocks: plan.items.map((i) => ({
       exercise_id: i.id,
-      sets: Array.from({ length: i.sets }, () => ({ reps: i.iso ? "" : String(i.num), seconds: i.iso ? String(i.num) : "", kg: "", rpe: "" })),
+      sets: Array.from({ length: i.sets }, () => ({ reps: i.iso ? "" : String(i.num), seconds: i.iso ? String(i.num) : "", kg: i.kg ? String(i.kg) : "", rpe: "", done: false })),
     })),
   };
   saveDraft();
@@ -915,7 +924,9 @@ async function viewHoy() {
   const lastRun = (runs.data || [])[0];
 
   const gym = await loadGym(today).catch((e) => { console.error(e); return null; });
-  const reco = recommendToday({ today, ck: todayCk, g, runs: rRuns.data || [], wos: rWos.data || [], daily: rDaily.data || [], race: rProf.data, gym });
+  let reco = recommendToday({ today, ck: todayCk, g, runs: rRuns.data || [], wos: rWos.data || [], daily: rDaily.data || [], race: rProf.data, gym });
+  const claudeToday = planSessionFor(today);
+  if (claudeToday) reco = recoFromClaude(reco, claudeToday);
 
   el.innerHTML = `
     ${recoHtml(reco)}
@@ -2593,6 +2604,7 @@ async function viewPerfil() {
     <p class="note">La recomendación de entreno de Hoy se adapta a las semanas que faltan: base, construcción, específica, afinado y semana de carrera. Déjala vacía si no preparas ninguna.</p>
 
     ${exportHtml()}
+    ${importHtml()}
 
     <button class="btn outline full" id="logout2" style="margin-top:36px">${icon("logout")} Cerrar sesión</button>`;
 
@@ -2632,12 +2644,149 @@ async function viewPerfil() {
     toast("Carrera guardada");
   });
   bindExport();
+  bindImport();
   $("#logout2").addEventListener("click", async () => { if (confirm("¿Cerrar sesión?")) await db.auth.signOut(); });
 }
 
 // =====================================================================
 // EXPORTAR PARA CLAUDE: resumen en texto de todos tus datos, listo para pegar en una conversación
 // =====================================================================
+// ---------- contexto para Claude (va al principio del export) ----------
+const ABOUT_KEY = "mi-tracker-sobre-mi";
+const PLAN_KEY = "mi-tracker-plan-claude";
+const getAbout = () => { try { return localStorage.getItem(ABOUT_KEY) || ""; } catch { return ""; } };
+const setAbout = (v) => { try { localStorage.setItem(ABOUT_KEY, v); } catch {} };
+
+const PLAN_FORMAT = `\`\`\`json
+{
+  "mi_tracker_plan": 1,
+  "sesiones": [
+    { "fecha": "AAAA-MM-DD", "tipo": "carrera", "subtipo": "suave | calidad | larga",
+      "titulo": "Rodaje suave", "detalle": "8 km a 6:30–7:00 /km",
+      "pasos": [ { "nombre": "Calentamiento", "que": "2 km suave", "ritmo": "6:45 /km", "zona": "Z1–Z2" } ] },
+    { "fecha": "AAAA-MM-DD", "tipo": "fuerza", "titulo": "Tren superior",
+      "ejercicios": [ { "nombre": "Dominadas", "series": 4, "reps": 8, "kg": -15 },
+                      { "nombre": "Plancha", "series": 3, "segundos": 45 } ] },
+    { "fecha": "AAAA-MM-DD", "tipo": "descanso", "titulo": "Descanso", "detalle": "Paseo y movilidad" }
+  ]
+}
+\`\`\``;
+
+function contextBlock({ today, p, weight, pr, runs, wos, target, days }) {
+  const age = p.birth_year ? Number(today.slice(0, 4)) - p.birth_year : null;
+  const dt = p.race_date ? Math.round((new Date(p.race_date + "T12:00") - new Date(today + "T12:00")) / 864e5) : null;
+  const ph = racePhase(dt);
+  const weeks = days / 7;
+  const rl = runs.filter((r) => /running/i.test(r.type || ""));
+  const kmWeek = rl.reduce((s, r) => s + (r.distance_m || 0), 0) / 1000 / weeks;
+  const routine = (() => { try { return routineIds().map((id) => exById(id)?.name).filter(Boolean); } catch { return []; } })();
+  const mp = pr?.race_marathon_s ? pr.race_marathon_s / 42.195 : null;
+  const about = getAbout().trim();
+  const L = [];
+  L.push(`## Contexto (léelo antes de responder)`);
+  L.push(`Actúa como mi entrenador personal de running y calistenia y mi asesor de nutrición deportiva. Abajo tienes mis datos reales sacados de mi app (Mi Tracker) y de mi reloj Garmin.`);
+  L.push(`- **Quién soy:** ${[age ? `${age} años` : null, p.sex === "h" ? "hombre" : p.sex === "m" ? "mujer" : null, p.height_cm ? `${p.height_cm} cm` : null, weight ? `${weight} kg` : null].filter(Boolean).join(", ") || "(perfil sin rellenar)"}.`);
+  if (p.race_date) L.push(`- **Objetivo principal:** ${p.race_name || "Maratón"} el ${p.race_date}: faltan ${dt} días (${Math.round(dt / 7)} semanas). Fase actual del plan: **${ph.name || "—"}** (Base → Construcción → Específica → Afinado → Semana de carrera).${pr?.race_marathon_s ? ` Garmin predice ${fmtTime(pr.race_marathon_s)} (≈ ${fmtPace(mp)} /km).` : ""}`);
+  L.push(`- **Cómo entreno ahora:** running ≈ ${num(rl.length / weeks)} salidas y ${num(kmWeek)} km por semana; calistenia ≈ ${num(wos.length / weeks)} sesiones por semana.${routine.length ? ` Mi rutina habitual de calistenia: ${routine.join(", ")}.` : ""} Las dominadas las hago con banda (lastre negativo, p. ej. −15 kg).`);
+  L.push(`- **Otros objetivos:** ${p.goal ? `peso: ${p.goal}` : "peso: sin definir"}${target?.target ? `; la app me pone ${Math.round(target.target)} kcal y ${Math.round(target.protein)} g de proteína al día` : ""}. Quiero mejorar en calistenia sin que afecte a la maratón.`);
+  L.push(`- **Reloj:** Garmin Forerunner 165. No duermo con él, así que hay pocos datos de sueño, HRV y pulso en reposo; para la recuperación fíjate más en mi check-in diario.`);
+  if (about) L.push(`- **Sobre mí (mis notas):** ${about.replace(/\n+/g, " ")}`);
+  L.push(`\n**Cómo quiero que respondas:** en español, claro y práctico, con números concretos (ritmos, km, series, gramos). Si algo no se puede saber con estos datos, dímelo o pregúntame. Ten en cuenta la fase de la maratón y mi fatiga antes de proponer cargas.`);
+  L.push(`\n**Si me propones entrenamientos para los próximos días**, añade al final de tu respuesta un bloque JSON con este formato exacto para que pueda importarlo en mi app (una sesión por día; fechas reales a partir de ${today}):`);
+  L.push(PLAN_FORMAT);
+  const names = (exercises || []).map((e) => e.name);
+  if (names.length) L.push(`Para los ejercicios usa exactamente uno de estos nombres siempre que encaje: ${names.join(", ")}. Si propones uno nuevo, añade "familia": "empuje" | "tirón" | "pierna" | "core" | "skill".`);
+  return L.join("\n");
+}
+
+// ---------- importar un plan de Claude ----------
+const norm = (s) => String(s || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").trim();
+function getPlan() { try { return JSON.parse(localStorage.getItem(PLAN_KEY) || "null"); } catch { return null; } }
+function setPlan(v) { try { v ? localStorage.setItem(PLAN_KEY, JSON.stringify(v)) : localStorage.removeItem(PLAN_KEY); } catch {} }
+
+function parsePlan(text) {
+  const t = String(text || "");
+  const blocks = [...t.matchAll(/```(?:json)?\s*([\s\S]*?)```/g)].map((m) => m[1]);
+  const cands = blocks.length ? blocks : [t.slice(t.indexOf("{"), t.lastIndexOf("}") + 1)];
+  for (const c of cands) {
+    try {
+      const j = JSON.parse(c);
+      const ses = Array.isArray(j) ? j : j.sesiones || j.sessions;
+      if (!Array.isArray(ses)) continue;
+      const ok = ses.filter((x) => x && /^\d{4}-\d{2}-\d{2}$/.test(x.fecha || ""));
+      if (ok.length) return ok.sort((a, b) => a.fecha.localeCompare(b.fecha));
+    } catch {}
+  }
+  return null;
+}
+
+function planSessionFor(date) { return (getPlan()?.sesiones || []).find((x) => x.fecha === date) || null; }
+
+// convierte una sesión importada al formato de la tarjeta de Hoy (manteniendo tu estado de recuperación)
+function recoFromClaude(base, s) {
+  const tipo = norm(s.tipo);
+  const sub = norm(s.subtipo);
+  if (tipo === "carrera" || tipo === "running") {
+    const kind = /calidad|series|umbral|tempo|ritmo/.test(sub) ? "hard" : /larga/.test(sub) ? "long" : "easy";
+    const steps = (s.pasos || []).map((x) => ({ name: x.nombre || "Bloque", what: x.que || "", pace: x.ritmo || "", zone: x.zona || "", hard: /z3|z4|z5/i.test(x.zona || "") }));
+    const runPlan = steps.length ? { steps, km: Number(s.km) || 0, min: Number(s.minutos) || 0, tips: s.consejos ? [].concat(s.consejos) : [] } : buildRunPlan({ kind, detail: s.detalle || "" }, "", null);
+    return { ...base, title: s.titulo || "Carrera", detail: s.detalle || "", kind, runPlan, plan: null, why: s.motivo || "Sesión de tu plan de Claude.", alt: `La app recomendaba: ${base.title}.`, fromClaude: true };
+  }
+  if (tipo === "fuerza" || tipo === "calistenia") {
+    const items = (s.ejercicios || []).map((e) => {
+      const ex = (exercises || []).find((x) => norm(x.name) === norm(e.nombre));
+      const iso = e.segundos != null || !!ex?.is_isometric;
+      const sets = Number(e.series) || 3, numv = Number(iso ? e.segundos : e.reps) || (iso ? 30 : 8);
+      const kg = Number(e.kg) || 0;
+      return { id: ex?.id || null, name: ex?.name || e.nombre, family: e.familia, iso, sets, num: numv, kg,
+        target: `${sets} × ${numv}${iso ? " s" : ""}${kg ? ` (${kgTxt(kg)})` : ""}`, last: null };
+    });
+    const min = Number(s.minutos) || Math.max(15, Math.round((items.reduce((a, i) => a + i.sets, 0) * 2.2 + 8) / 5) * 5);
+    return { ...base, title: `Fuerza · ${s.titulo || "Sesión"}`, detail: `${min - 5}–${min + 5} min · plan de Claude`, kind: "cali",
+      plan: { type: "custom", name: s.titulo || "Sesión", focus: "plan de Claude", items, min, light: false }, runPlan: null,
+      why: s.motivo || "Sesión de tu plan de Claude.", alt: `La app recomendaba: ${base.title}.`, fromClaude: true };
+  }
+  return { ...base, title: s.titulo || "Descanso", detail: s.detalle || "Descanso", kind: "rest", runPlan: null, plan: null, why: s.motivo || "", alt: `La app recomendaba: ${base.title}.`, fromClaude: true };
+}
+
+function importHtml() {
+  const plan = getPlan();
+  const today = localISO();
+  const next = (plan?.sesiones || []).filter((x) => x.fecha >= today);
+  return `
+    <h2 class="section-title">Importar plan de Claude</h2>
+    <p class="note" style="margin-top:4px">Cuando Claude te proponga entrenos, copia su respuesta entera (o solo el bloque JSON) y pégala aquí. Cada día, la tarjeta de Hoy te mostrará la sesión del plan.</p>
+    <textarea id="im-text" placeholder="Pega aquí la respuesta de Claude" style="margin-top:10px;min-height:90px"></textarea>
+    <div class="grid-2" style="margin-top:10px">
+      <button class="btn primary full" id="im-go">Importar</button>
+      <button class="btn outline full" id="im-paste">Pegar del portapapeles</button>
+    </div>
+    ${plan ? `
+      <div class="routine" style="margin-top:14px">
+        <div class="rt-head"><b>Plan cargado</b><button class="btn link muted" id="im-del">Borrar plan</button></div>
+        <div class="rt-list">${next.length ? next.slice(0, 14).map((x) => `<span><b>${niceDate(x.fecha)} · ${esc(x.titulo || x.tipo)}</b><em>${esc(x.tipo || "")}</em></span>`).join("") : `<span><b>No quedan sesiones futuras</b><em></em></span>`}</div>
+      </div>` : ""}`;
+}
+
+function bindImport() {
+  const doImport = async (text) => {
+    const ses = parsePlan(text);
+    if (!ses) return toast("No encuentro un plan válido en el texto");
+    const plan = getPlan();
+    const merged = new Map((plan?.sesiones || []).map((x) => [x.fecha, x]));
+    ses.forEach((x) => merged.set(x.fecha, x));
+    setPlan({ imported_at: new Date().toISOString(), sesiones: [...merged.values()].sort((a, b) => a.fecha.localeCompare(b.fecha)) });
+    toast(`Plan importado: ${ses.length} ${ses.length === 1 ? "sesión" : "sesiones"}`);
+    viewPerfil();
+  };
+  $("#im-go").addEventListener("click", () => doImport($("#im-text").value));
+  $("#im-paste").addEventListener("click", async () => {
+    try { const t = await navigator.clipboard.readText(); $("#im-text").value = t; doImport(t); }
+    catch { toast("No se pudo leer el portapapeles: pégalo a mano en el cuadro"); }
+  });
+  $("#im-del")?.addEventListener("click", () => { if (confirm("¿Borrar el plan importado?")) { setPlan(null); viewPerfil(); } });
+}
+
 let exportDays = 28;
 
 async function buildExport(days) {
@@ -2662,7 +2811,8 @@ async function buildExport(days) {
   const h = (sec) => (sec ? `${Math.floor(sec / 3600)}:${String(Math.round((sec % 3600) / 60)).padStart(2, "0")}` : "–");
 
   L.push(`# Mis datos de entrenamiento (Mi Tracker)`);
-  L.push(`Exportado el ${today} · periodo: ${from} a ${today} (${days} días). Uso un Garmin Forerunner 165; hago running y calistenia.`);
+  L.push(`Exportado el ${today} · periodo: ${from} a ${today} (${days} días).`);
+  L.push("\n" + contextBlock({ today, p, weight: weight.data?.weight_kg, pr: preds.data, runs: runs.data || [], wos: wos.data || [], target, days }));
 
   L.push(`\n## Perfil y objetivo`);
   const age = p.birth_year ? Number(today.slice(0, 4)) - p.birth_year : null;
@@ -2725,6 +2875,8 @@ function exportHtml() {
   return `
     <h2 class="section-title">Exportar para Claude</h2>
     <p class="note" style="margin-top:4px">Prepara un resumen de tus datos (carreras, fuerza, sueño, check-in y comida) para pegarlo en una conversación con Claude y hacerle preguntas.</p>
+    <label class="fld" style="margin-top:10px">Sobre mí (se añade al contexto)
+      <textarea id="ex-about" placeholder="Ej.: entreno por las tardes, me cuesta ir suave, tengo molestias en el gemelo izquierdo, quiero bajar de 3:45…" style="min-height:70px">${esc(getAbout())}</textarea></label>
     <div class="chips" id="ex-range">${[[14, "2 semanas"], [28, "4 semanas"], [90, "3 meses"]].map(([d, l]) => `<button class="chip ${d === exportDays ? "active" : ""}" data-d="${d}">${l}</button>`).join("")}</div>
     <div class="grid-2" style="margin-top:10px">
       <button class="btn primary full" id="ex-copy">Copiar</button>
@@ -2734,6 +2886,7 @@ function exportHtml() {
 }
 
 function bindExport() {
+  $("#ex-about").addEventListener("input", (e) => setAbout(e.target.value));
   $("#ex-range").addEventListener("click", (e) => {
     const b = e.target.closest("[data-d]");
     if (!b) return;
