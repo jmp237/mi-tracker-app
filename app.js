@@ -1486,7 +1486,7 @@ async function viewCarreras() {
   const formSince = addDays(today, -(Math.max(R, 90) - 1));
   const vo2Pts = [...runs].reverse().filter((r) => r.vo2max && r.date >= formSince).map((r) => ({ date: r.date, v: r.vo2max }));
   const predRows = (preds.data || []).filter((p) => p.date >= formSince);
-  const p10Pts = predRows.map((p) => ({ date: p.date, v: p.race_10k_s }));
+  const pMarPts = predRows.filter((p) => p.race_marathon_s).map((p) => ({ date: p.date, v: p.race_marathon_s }));
   const lastPred = (preds.data || []).at(-1), firstPred = predRows[0];
   const zones = sumZones(cur);
   const zTotal = zones.reduce((s, z) => s + z, 0);
@@ -1521,9 +1521,9 @@ async function viewCarreras() {
         <div class="chart mini-chart" id="cv-chart"></div>
       </div>
       <div class="mini">
-        <div class="mini-label">Predicción 10K</div>
-        <div class="mini-value" id="cp-value">${lastPred ? fmtTime(lastPred.race_10k_s) : "—"}</div>
-        <div class="mini-sub" id="cp-sub">${lastPred && firstPred && firstPred !== lastPred ? deltaHtml(lastPred.race_10k_s, firstPred.race_10k_s, { unit: " s", decimals: 0, higherIsBetter: false, suffix: `desde ${shortDate(firstPred.date)}` }) : "estimación de Garmin"}</div>
+        <div class="mini-label">Predicción maratón</div>
+        <div class="mini-value" id="cp-value">${lastPred?.race_marathon_s ? fmtTime(lastPred.race_marathon_s) : "—"}</div>
+        <div class="mini-sub" id="cp-sub">${lastPred?.race_marathon_s && firstPred?.race_marathon_s && firstPred !== lastPred ? deltaHtml(lastPred.race_marathon_s / 60, firstPred.race_marathon_s / 60, { unit: " min", decimals: 1, higherIsBetter: false, suffix: `desde ${shortDate(firstPred.date)}` }) : "estimación de Garmin"}</div>
         <div class="chart mini-chart" id="cp-chart"></div>
       </div>
     </div>
@@ -1563,7 +1563,7 @@ async function viewCarreras() {
     },
   });
   miniChart("cv", vo2Pts, (v) => v, "Corre con GPS para ver tu VO2 máx.");
-  miniChart("cp", p10Pts, fmtTime, "Sin predicciones todavía", false);
+  miniChart("cp", pMarPts, fmtTime, "Sin predicciones todavía", false);
   bindRanges("c-ranges", (r) => { runRange = Number(r); viewCarreras(); });
   $("#c-list").addEventListener("click", (e) => {
     const r = e.target.closest("[data-run]");
