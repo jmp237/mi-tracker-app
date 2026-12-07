@@ -376,6 +376,12 @@ function buildRunPlan(r, easy, easyMid) {
     add("Empieza", "1 km aún más lento de lo normal", easy, "Z1", 1, ez + 20);
     add("Rodaje", `${Math.max(0, k - 1)} km constantes`, easy, r.kind === "long" ? "Z2" : "Z1–Z2", k - 1, (k - 1) * ez);
     add("Vuelta a la calma", "5 min andando + estirar gemelos, isquios y cuádriceps", "", "Z1", 0, 300);
+  } else if ((m = d.match(/^Sal a ([\d:]+) \/km/))) {
+    const p = m[1];
+    add("Antes", "Desayuno 3 h antes (lo probado) · 10 min trotando muy suave + 3 aceleraciones", "", "Z1", 0, 0);
+    add("Km 0–10", "Contención: igual o un pelo más lento que el ritmo objetivo", `${p} /km`, "Z3", 10, 10 * sec(p), true);
+    add("Km 10–30", "Ritmo constante; gel cada 30–40 min y agua en cada avituallamiento", `${p} /km`, "Z3", 20, 20 * sec(p), true);
+    add("Km 30–42", "Si vas bien, aprieta poco a poco; si no, mantén", `${p} /km o algo más`, "Z3–Z4", 12.2, 12.2 * sec(p), true);
   } else if ((m = d.match(/^(\d+)–(\d+) min/))) {
     const mins = (+m[1] + +m[2]) / 2;
     add("Rodaje", d, easy, "Z1–Z2", (mins * 60) / ez, mins * 60);
