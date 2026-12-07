@@ -2592,6 +2592,8 @@ async function viewPerfil() {
     </div>
     <p class="note">La recomendación de entreno de Hoy se adapta a las semanas que faltan: base, construcción, específica, afinado y semana de carrera. Déjala vacía si no preparas ninguna.</p>
 
+    ${exportHtml()}
+
     <button class="btn outline full" id="logout2" style="margin-top:36px">${icon("logout")} Cerrar sesión</button>`;
 
   lineChart($("#w-chart"), wPts, {
@@ -2629,7 +2631,154 @@ async function viewPerfil() {
     check(error);
     toast("Carrera guardada");
   });
+  bindExport();
   $("#logout2").addEventListener("click", async () => { if (confirm("¿Cerrar sesión?")) await db.auth.signOut(); });
+}
+
+// =====================================================================
+// EXPORTAR PARA CLAUDE: resumen en texto de todos tus datos, listo para pegar en una conversación
+// =====================================================================
+let exportDays = 28;
+
+async function buildExport(days) {
+  const today = localISO();
+  const from = addDays(today, -(days - 1));
+  const [prof, weight, runs, wos, daily, cks, meals, preds, target] = await Promise.all([
+    db.from("profile").select("*").eq("id", 1).maybeSingle(),
+    db.from("body_metrics").select("date,weight_kg").not("weight_kg", "is", null).order("date", { ascending: false }).limit(1).maybeSingle(),
+    db.from("garmin_activities").select("date,name,type,distance_m,duration_s,avg_hr,max_hr,training_label,aerobic_te,anaerobic_te,hr_zones_s,vo2max,elevation_gain_m")
+      .gte("date", from).order("start_time"),
+    db.from("workouts").select("date,rpe,notes,workout_sets(exercise_id,set_number,reps,seconds,extra_weight_kg)").gte("date", from).order("date"),
+    db.from("garmin_daily").select("date,sleep_seconds,sleep_score,hrv_last_night,hrv_status,resting_hr,body_battery_high,steps").gte("date", from).order("date"),
+    db.from("daily_checkin").select("date,energy,soreness_legs,soreness_upper,stress,notes").gte("date", from).order("date"),
+    db.from("meals").select("date,grams,food:foods(kcal_100g,protein_100g,carbs_100g,fat_100g)").gte("date", from),
+    db.from("garmin_daily").select("date,race_5k_s,race_10k_s,race_half_s,race_marathon_s").not("race_marathon_s", "is", null).order("date", { ascending: false }).limit(1).maybeSingle(),
+    dayTarget(today),
+  ]);
+  await loadExercises();
+  const p = prof.data || {};
+  const L = [];
+  const t = (rows, head) => rows.length ? [`| ${head.join(" | ")} |`, `|${head.map(() => "---").join("|")}|`, ...rows.map((r) => `| ${r.join(" | ")} |`)].join("\n") : "_(sin datos)_";
+  const h = (sec) => (sec ? `${Math.floor(sec / 3600)}:${String(Math.round((sec % 3600) / 60)).padStart(2, "0")}` : "–");
+
+  L.push(`# Mis datos de entrenamiento (Mi Tracker)`);
+  L.push(`Exportado el ${today} · periodo: ${from} a ${today} (${days} días). Uso un Garmin Forerunner 165; hago running y calistenia.`);
+
+  L.push(`\n## Perfil y objetivo`);
+  const age = p.birth_year ? Number(today.slice(0, 4)) - p.birth_year : null;
+  L.push(`- ${[age ? `${age} años` : null, p.height_cm ? `${p.height_cm} cm` : null, weight.data ? `${weight.data.weight_kg} kg (${weight.data.date})` : null, p.sex === "h" ? "hombre" : p.sex === "m" ? "mujer" : null].filter(Boolean).join(" · ") || "perfil sin rellenar"}`);
+  if (p.goal) L.push(`- Objetivo de peso: ${p.goal}`);
+  if (p.race_date) {
+    const dt = Math.round((new Date(p.race_date + "T12:00") - new Date(today + "T12:00")) / 864e5);
+    L.push(`- Carrera objetivo: ${p.race_name || "Maratón"} el ${p.race_date} (faltan ${dt} días · fase: ${racePhase(dt).name || "—"})`);
+  }
+  const pr = preds.data;
+  if (pr) L.push(`- Predicciones de Garmin (${pr.date}): 5K ${fmtTime(pr.race_5k_s)} · 10K ${fmtTime(pr.race_10k_s)} · media ${fmtTime(pr.race_half_s)} · maratón ${fmtTime(pr.race_marathon_s)}`);
+  const vo2 = (runs.data || []).filter((r) => r.vo2max).at(-1);
+  if (vo2) L.push(`- VO2 máx. (Garmin): ${vo2.vo2max}`);
+
+  const rl = (runs.data || []).filter((r) => /running/i.test(r.type || ""));
+  const other = (runs.data || []).filter((r) => !/running/i.test(r.type || ""));
+  const totKm = rl.reduce((s, r) => s + (r.distance_m || 0), 0) / 1000;
+  L.push(`\n## Carreras (${rl.length} · ${num(totKm)} km)`);
+  L.push(t(rl.map((r) => {
+    const z = Array.isArray(r.hr_zones_s) ? r.hr_zones_s : [];
+    const zt = z.reduce((s, x) => s + (x || 0), 0);
+    const zp = zt ? z.map((x) => Math.round(((x || 0) / zt) * 100)).join("/") : "–";
+    return [r.date, num((r.distance_m || 0) / 1000, 2), h(r.duration_s), fmtPace(paceSec(r.duration_s, r.distance_m)), r.avg_hr ?? "–", TE_LABELS[r.training_label] || "–", r.aerobic_te ?? "–", zp];
+  }), ["Fecha", "km", "tiempo", "ritmo /km", "FC media", "tipo", "TE aeróbico", "% Z1/Z2/Z3/Z4/Z5"]));
+  if (other.length) L.push(`\nOtras actividades del reloj: ${other.map((r) => `${r.date} ${r.name || r.type} (${h(r.duration_s)})`).join(" · ")}`);
+
+  L.push(`\n## Fuerza / calistenia (${(wos.data || []).length} sesiones)`);
+  L.push((wos.data || []).map((w) => {
+    const by = {};
+    for (const x of [...(w.workout_sets || [])].sort((a, b) => a.set_number - b.set_number)) (by[x.exercise_id] ??= []).push(x);
+    const parts = Object.entries(by).map(([id, sets]) => {
+      const ex = exById(id);
+      const vals = sets.map((x) => (ex?.is_isometric ? `${x.seconds}s` : x.reps) + (x.extra_weight_kg ? `(${x.extra_weight_kg > 0 ? "+" : ""}${x.extra_weight_kg}kg)` : "")).join(", ");
+      return `${ex?.name || "?"}: ${vals}`;
+    });
+    return `- ${w.date}${w.rpe ? ` (RPE ${w.rpe})` : ""}: ${parts.join(" · ")}${w.notes ? ` — nota: ${w.notes}` : ""}`;
+  }).join("\n") || "_(sin datos)_");
+  L.push(`(lastre negativo = banda de asistencia, p. ej. −15 kg)`);
+
+  L.push(`\n## Sueño y recuperación (Garmin)`);
+  const dd = (daily.data || []).filter((d) => d.sleep_seconds || d.resting_hr || d.hrv_last_night);
+  L.push(dd.length ? t(dd.map((d) => [d.date, d.sleep_seconds ? num(d.sleep_seconds / 3600) : "–", d.sleep_score ?? "–", d.hrv_last_night ?? "–", d.hrv_status ? String(d.hrv_status).toLowerCase() : "–", d.resting_hr ?? "–", d.body_battery_high ?? "–", d.steps ?? "–"]),
+    ["Fecha", "sueño h", "calidad", "HRV", "estado HRV", "FC reposo", "Body Battery máx", "pasos"]) : "_(casi no duermo con el reloj, así que hay pocos datos de sueño)_");
+
+  L.push(`\n## Check-in diario (1 = poco, 5 = mucho)`);
+  L.push(t((cks.data || []).map((c) => [c.date, c.energy ?? "–", c.soreness_legs ?? "–", c.soreness_upper ?? "–", c.stress ?? "–", c.notes ? c.notes.replace(/\|/g, "/") : ""]),
+    ["Fecha", "energía", "agujetas piernas", "agujetas tren sup.", "estrés", "notas"]));
+
+  L.push(`\n## Comida (totales por día)`);
+  const md = {};
+  for (const m of meals.data || []) { const x = macroOf(m.food, m.grams); const d = (md[m.date] ??= { kcal: 0, p: 0, c: 0, f: 0 }); d.kcal += x.kcal; d.p += x.p; d.c += x.c; d.f += x.f; }
+  L.push(t(Object.keys(md).sort().map((d) => [d, Math.round(md[d].kcal), Math.round(md[d].p), Math.round(md[d].c), Math.round(md[d].f)]), ["Fecha", "kcal", "proteína g", "carbos g", "grasa g"]));
+  if (target.target) L.push(`Objetivo actual de la app: ${Math.round(target.target)} kcal · ${Math.round(target.protein)} g proteína · ${Math.round(target.carbs)} g carbos · ${Math.round(target.fat)} g grasa.`);
+
+  L.push(`\n## Mi pregunta\n(escribe aquí tu pregunta)`);
+  return L.join("\n");
+}
+
+function exportHtml() {
+  return `
+    <h2 class="section-title">Exportar para Claude</h2>
+    <p class="note" style="margin-top:4px">Prepara un resumen de tus datos (carreras, fuerza, sueño, check-in y comida) para pegarlo en una conversación con Claude y hacerle preguntas.</p>
+    <div class="chips" id="ex-range">${[[14, "2 semanas"], [28, "4 semanas"], [90, "3 meses"]].map(([d, l]) => `<button class="chip ${d === exportDays ? "active" : ""}" data-d="${d}">${l}</button>`).join("")}</div>
+    <div class="grid-2" style="margin-top:10px">
+      <button class="btn primary full" id="ex-copy">Copiar</button>
+      <button class="btn outline full" id="ex-share">Compartir / guardar</button>
+    </div>
+    <p class="note" id="ex-status"></p>`;
+}
+
+function bindExport() {
+  $("#ex-range").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-d]");
+    if (!b) return;
+    exportDays = Number(b.dataset.d);
+    $("#ex-range").querySelectorAll(".chip").forEach((x) => x.classList.toggle("active", x === b));
+  });
+  const status = (t) => ($("#ex-status").textContent = t);
+  $("#ex-copy").addEventListener("click", async () => {
+    status("Preparando…");
+    try {
+      // el texto se genera dentro de la promesa para que Safari permita copiar tras la espera
+      const text = buildExport(exportDays);
+      if (navigator.clipboard && window.ClipboardItem) {
+        await navigator.clipboard.write([new ClipboardItem({ "text/plain": text.then((x) => new Blob([x], { type: "text/plain" })) })]);
+      } else {
+        await navigator.clipboard.writeText(await text);
+      }
+      const n = (await text).length;
+      status(`Copiado (${n.toLocaleString("es-ES")} caracteres). Pégalo en Claude y escribe tu pregunta al final.`);
+      toast("Copiado ✓");
+    } catch (err) {
+      console.error(err);
+      status("No se pudo copiar. Prueba con «Compartir / guardar».");
+    }
+  });
+  $("#ex-share").addEventListener("click", async () => {
+    status("Preparando…");
+    try {
+      const text = await buildExport(exportDays);
+      const file = new File([text], `mi-tracker-${localISO()}.md`, { type: "text/markdown" });
+      if (navigator.canShare?.({ files: [file] })) {
+        await navigator.share({ files: [file], title: "Mis datos de entrenamiento" });
+        status("");
+      } else {
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(file);
+        a.download = file.name;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+        status("Archivo descargado. Adjúntalo en Claude.");
+      }
+    } catch (err) {
+      if (err?.name !== "AbortError") { console.error(err); status("No se pudo exportar."); } else status("");
+    }
+  });
 }
 
 const VIEWS = { hoy: viewHoy, entrenar: viewEntrenar, carreras: viewCarreras, comida: viewComida, progreso: viewProgreso, perfil: viewPerfil };
