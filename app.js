@@ -1161,6 +1161,7 @@ async function viewHoy() {
 
     <div class="fab-wrap" id="h-fab">
       <div class="fab-menu hidden" id="h-fab-menu">
+        <button data-act="voice"><i class="meal-dot md-merienda"></i>🎤 Dictar comida</button>
         <button data-act="food"><i class="meal-dot md-comida"></i>Añadir comida</button>
         <button data-act="wo"><i class="meal-dot md-cena"></i>Nuevo entreno</button>
       </div>
@@ -1197,7 +1198,8 @@ async function viewHoy() {
     const b = e.target.closest("[data-act]");
     if (!b) return;
     setOpen(false);
-    if (b.dataset.act === "food") openFoodSheet(localISO(), mealByHour());
+    if (b.dataset.act === "voice") openDictation(localISO());
+    else if (b.dataset.act === "food") openFoodSheet(localISO(), mealByHour());
     else openWorkout();
   });
   if (!el.dataset.fabBound) {
@@ -2363,6 +2365,7 @@ async function viewComida() {
     ${kcalBar(tot.kcal, t.target)}
 
     ${macroBars(tot, t)}
+    <button class="btn outline full" id="fd-voice" style="margin-top:12px">🎤 Dictar lo que he comido</button>
 
     ${MEAL_TYPES.map(([key, label]) => {
       const list = items.filter((m) => (m.meal_type || "snack") === key);
@@ -2406,11 +2409,15 @@ async function viewComida() {
         <div class="chart mini-chart" id="fp-chart"></div>
       </div>
     </div>
-    ${rangesHtml("f-ranges", [[7, "1S"], [30, "1M"], [90, "3M"]], foodRange)}`;
+    ${rangesHtml("f-ranges", [[7, "1S"], [30, "1M"], [90, "3M"]], foodRange)}
+
+    ${shopHtml()}`;
 
   miniChart("fk", kcalPts, fmtKcal, "Registra comidas para ver la tendencia");
   miniChart("fp", protPts, (v) => `${v}<small>g</small>`, "Registra comidas para ver la tendencia");
   bindRanges("f-ranges", (r) => { foodRange = Number(r); viewComida(); });
+  $("#fd-voice").addEventListener("click", () => openDictation(day));
+  bindShop(t);
   $("#fd-prev").addEventListener("click", () => { foodDate = addDays(day, -1); viewComida(); });
   $("#fd-next").addEventListener("click", () => { const n = addDays(day, 1); foodDate = n >= today ? null : n; viewComida(); });
   el.querySelectorAll(".add-food").forEach((b) => b.addEventListener("click", () => openFoodSheet(day, b.dataset.meal)));
@@ -2419,6 +2426,280 @@ async function viewComida() {
     check(error);
     viewComida();
   }));
+}
+
+// =====================================================================
+// INTÉRPRETE DE COMIDA EN LENGUAJE NATURAL (dictado o texto)
+// "dos huevos, un scoop y medio de arroz con 150 de pollo" -> [{ food, grams, ... }]
+// =====================================================================
+let allFoods = null;
+async function loadAllFoods(force = false) {
+  if (allFoods && !force) return allFoods;
+  const [f, rec] = await Promise.all([
+    db.from("foods").select("*").limit(2000),
+    db.from("meals").select("food_id").order("created_at", { ascending: false }).limit(300),
+  ]);
+  check(f.error);
+  const freq = {};
+  for (const m of rec.data || []) freq[m.food_id] = (freq[m.food_id] || 0) + 1;
+  allFoods = (f.data || []).map((x) => ({ ...x, units: Array.isArray(x.units) ? x.units : [], _freq: freq[x.id] || 0, _tok: foodTokens(`${x.name} ${x.brand || ""}`) }));
+  return allFoods;
+}
+
+const NUM_WORDS = { un: 1, una: 1, uno: 1, dos: 2, tres: 3, cuatro: 4, cinco: 5, seis: 6, siete: 7, ocho: 8, nueve: 9, diez: 10, once: 11, doce: 12,
+  quince: 15, veinte: 20, treinta: 30, cuarenta: 40, cincuenta: 50, sesenta: 60, setenta: 70, ochenta: 80, noventa: 90, cien: 100, ciento: 100,
+  doscientos: 200, doscientas: 200, trescientos: 300, trescientas: 300, cuatrocientos: 400, quinientos: 500, medio: 0.5, media: 0.5, cuarto: 0.25 };
+const STOP = new Set(["de", "del", "la", "el", "los", "las", "con", "un", "una", "unos", "unas", "y", "a", "al", "en", "mi", "me", "he", "comido", "tomado", "desayunado", "cenado", "merendado", "otro", "otra", "poco", "algo", "gramos", "gramo", "gr", "g", "kilo", "kilos", "kg", "ml", "litro", "litros"]);
+const GENERIC_UNITS = { cucharada: 15, cucharadas: 15, cucharadita: 5, cucharaditas: 5, taza: 200, tazas: 200, vaso: 250, vasos: 250, "puñado": 30, "puñados": 30, rebanada: 30, rebanadas: 30, rodaja: 30, rodajas: 30, plato: 300, platos: 300, bol: 250 };
+const MEAL_WORDS = [["desayuno", "desayuno"], ["almuerzo", "comida"], ["comida", "comida"], ["merienda", "merienda"], ["cena", "cena"], ["picoteo", "snack"], ["snack", "snack"]];
+
+const singular = (w) => (w.length > 4 && w.endsWith("es") && !/(ues|ies)$/.test(w) ? w.slice(0, -2) : w.length > 3 && w.endsWith("s") ? w.slice(0, -1) : w);
+function foodTokens(t) {
+  return norm(t).replace(/[^a-z0-9ñ ]/g, " ").split(/\s+/).filter((w) => w && !STOP.has(w) && !/^\d/.test(w)).map(singular);
+}
+
+// cantidad al principio del trozo: número, palabras ("dos", "medio", "uno y medio") y "kilo"
+function readQty(words) {
+  const num = (w) => (/^\d+([.,]\d+)?$/.test(w) ? parseFloat(w.replace(",", ".")) : NUM_WORDS[w]);
+  let i = 0, q = null;
+  while (i < words.length) {
+    const w = words[i];
+    if (w === "y" && q != null && num(words[i + 1]) != null) { i++; continue; }
+    const v = num(w);
+    if (v == null) break;
+    if (q == null) q = v;
+    else if (v < 1 && words[i - 1] === "y") q += v;        // "uno y medio"
+    else if (q >= 100 && v < 100) q += v;                  // "ciento cincuenta"
+    else if (q >= 20 && v < 10 && words[i - 1] === "y") q += v; // "treinta y cinco"
+    else q = v;
+    i++;
+  }
+  return { q, rest: words.slice(i) };
+}
+
+function bestFoods(tokens, mode) {
+  if (!tokens.length) return [];
+  const phrase = tokens.join(" ");
+  return (allFoods || []).map((f) => {
+    const hit = tokens.filter((t) => f._tok.some((ft) => ft === t || (t.length > 3 && ft.startsWith(t)) || (ft.length > 3 && t.startsWith(ft)))).length;
+    if (!hit) return null;
+    let sc = hit / Math.max(tokens.length, 1) + hit / Math.max(f._tok.length, 1) * 0.6;
+    if (f._tok.join(" ").includes(phrase)) sc += 0.3;
+    if (f.is_mine) sc += 0.35;
+    sc += Math.min(0.25, f._freq * 0.03);
+    const raw = /crud/.test(norm(f.name));
+    if (mode === "meal" && raw && !f.is_mine) sc -= 0.15;
+    if (mode === "shop" && raw) sc += 0.1;
+    return { f, sc };
+  }).filter(Boolean).sort((a, b) => b.sc - a.sc).slice(0, 6);
+}
+
+// gramos a partir de cantidad + unidad + alimento
+function gramsFor(food, q, unitWord) {
+  const u = unitWord ? norm(unitWord) : "";
+  if (u === "kilo" || u === "kilos" || u === "kg") return (q ?? 1) * 1000;
+  if (u === "litro" || u === "litros") return (q ?? 1) * 1000;
+  if (["g", "gr", "gramo", "gramos", "ml"].includes(u)) return q ?? 100;
+  if (u) {
+    const own = (food.units || []).find((x) => singular(norm(x.name)) === singular(u));
+    if (own) return (q ?? 1) * own.g;
+    const sv = norm(food.serving_name || "").replace(/^\d+\s*/, "");
+    if (food.serving_g && sv && singular(sv.split(" ")[0]) === singular(u)) return (q ?? 1) * food.serving_g;
+    if (GENERIC_UNITS[u]) return (q ?? 1) * GENERIC_UNITS[u];
+  }
+  if (q == null) return food.serving_g || 100;
+  if (q >= 20) return q;                          // "150 de pollo" -> 150 g
+  if (food.units?.length) return q * food.units[0].g;
+  return q * (food.serving_g || 100);             // "dos huevos" -> 2 raciones
+}
+
+function parseFoodText(text, mode = "meal") {
+  let meal = null;
+  const out = [];
+  // se parte por comas, "con", "más" y por "y" + nueva cantidad ("… y un yogur", "… y 150 de pollo"),
+  // pero no por "y medio" ("un scoop y medio") ni por los decimales ("1,5 kg")
+  const pieces = String(text || "").replace(/\n/g, ",").replace(/(\d),(\d)/g, "$1.$2")
+    .split(/;|,|\.(?!\d)|\s+y\s+(?=(?:\d|un|una|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|doce|cien|ciento)\b)|\s+con\s+|\s+más\s+|\s+mas\s+/i);
+  for (const raw of pieces) {
+    let p = norm(raw).replace(/[¿?¡!]/g, " ").trim();
+    if (!p) continue;
+    for (const [w, k] of MEAL_WORDS) {
+      const re = new RegExp(`^(en el |de |para )?${w}( he comido| he tomado|:)?\\s*`);
+      if (re.test(p)) { meal = k; p = p.replace(re, ""); }
+    }
+    if (!p) continue;
+    let words = p.split(/\s+/);
+    const { q, rest } = readQty(words);
+    words = rest;
+    let unit = null;
+    if (words[0] && (GENERIC_UNITS[words[0]] || ["g", "gr", "gramo", "gramos", "kilo", "kilos", "kg", "ml", "litro", "litros"].includes(words[0]) || (allFoods || []).some((f) => (f.units || []).some((u) => singular(norm(u.name)) === singular(words[0]))) || /^(scoop|cazo|cacito|filete|loncha|lata|yogur|tarrina|pieza|unidad|rebanada|racion|ración|bola|muslo|huevo|clara|vaso)s?$/.test(words[0]))) {
+      unit = words.shift();
+      if (words[0] === "y" && (words[1] === "medio" || words[1] === "media")) { words.splice(0, 2); }
+    }
+    if (/\by medio\b|\by media\b/.test(p) && q != null && q % 1 === 0 && unit) { /* "un scoop y medio" */ }
+    const tokens = foodTokens(words.join(" "));
+    const unitAsFood = unit && /^(huevo|yogur|clara)s?$/.test(unit) ? foodTokens(unit) : [];
+    const cands = bestFoods(tokens.length ? tokens : unitAsFood, mode);
+    const half = /\by (medio|media)\b/.test(p) ? 0.5 : 0;
+    const qq = q != null ? q + (half && q % 1 === 0 ? half : 0) : half ? 1.5 : null;
+    const best = cands[0];
+    const ok = best && best.sc >= 0.75;
+    const food = ok ? best.f : null;
+    const grams = food ? Math.round(gramsFor(food, qq, unit && !/^(huevo|yogur|clara)s?$/.test(unit) ? unit : null)) : null;
+    out.push({ text: raw.trim(), meal, food, grams, cands: cands.map((c) => c.f), qty: qq, unit });
+  }
+  return out;
+}
+
+// ---------- hoja de dictado ----------
+let dictItems = [];
+function openDictation(date) {
+  const sh = $("#sheet");
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  sh.innerHTML = `
+    <div class="sheet-head"><b>Dictar lo que he comido</b><button class="icon-btn" id="sh-close" aria-label="Cerrar">✕</button></div>
+    <div class="sheet-body">
+      <p class="note" style="margin-top:0">Ejemplo: <i>«desayuno dos huevos y un yogur griego, comida un scoop y medio de arroz con 150 de pollo»</i></p>
+      <div class="dict-mic">
+        <button id="dc-mic" class="mic-btn" aria-label="Hablar">🎤</button>
+        <span id="dc-hint">${SR ? "Toca y habla" : "Toca el cuadro y usa el micrófono del teclado"}</span>
+      </div>
+      <textarea id="dc-text" placeholder="O escríbelo / díctalo con el micrófono del teclado" style="min-height:80px"></textarea>
+      <button class="btn primary full" id="dc-parse" style="margin-top:10px">Interpretar</button>
+      <div id="dc-out"></div>
+    </div>`;
+  sh.classList.remove("hidden");
+  document.body.classList.add("noscroll");
+  $("#sh-close").addEventListener("click", closeSheet);
+  const ta = $("#dc-text");
+  let rec = null, listening = false;
+  $("#dc-mic").addEventListener("click", () => {
+    if (!SR) { ta.focus(); return; }
+    if (listening) { rec?.stop(); return; }
+    rec = new SR();
+    rec.lang = "es-ES"; rec.interimResults = true; rec.continuous = true;
+    const base = ta.value ? ta.value.trim() + ", " : "";
+    rec.onresult = (e) => { ta.value = base + [...e.results].map((r) => r[0].transcript).join(" "); };
+    rec.onend = () => { listening = false; $("#dc-mic").classList.remove("on"); $("#dc-hint").textContent = "Toca y habla"; if (ta.value.trim()) interpret(); };
+    rec.onerror = () => { listening = false; $("#dc-mic").classList.remove("on"); $("#dc-hint").textContent = "No he podido usar el micro: usa el del teclado"; ta.focus(); };
+    rec.start(); listening = true;
+    $("#dc-mic").classList.add("on"); $("#dc-hint").textContent = "Escuchando… toca otra vez para terminar";
+  });
+  const interpret = async () => {
+    $("#dc-out").innerHTML = `<p class="note">Interpretando…</p>`;
+    await loadAllFoods();
+    dictItems = parseFoodText(ta.value, "meal").map((x) => ({ ...x, meal: x.meal || mealByHour() }));
+    renderDictItems(date);
+  };
+  $("#dc-parse").addEventListener("click", interpret);
+}
+
+function renderDictItems(date) {
+  const box = $("#dc-out");
+  if (!dictItems.length) { box.innerHTML = `<p class="note">No he entendido ningún alimento.</p>`; return; }
+  const tot = sumMacros(dictItems.filter((x) => x.food && x.grams).map((x) => macroOf(x.food, x.grams)));
+  box.innerHTML = `
+    <div class="dict-list">${dictItems.map((x, i) => `
+      <div class="dict-row ${x.food ? "" : "miss"}">
+        <div class="dr-top"><em>«${esc(x.text)}»</em><button class="x" data-rm="${i}" aria-label="Quitar">✕</button></div>
+        <select data-food="${i}">${x.food ? "" : `<option value="">❓ Elige el alimento</option>`}${(x.cands.length ? x.cands : []).map((f) => `<option value="${f.id}" ${x.food?.id === f.id ? "selected" : ""}>${f.is_mine ? "★ " : ""}${esc(f.name)}${f.brand ? ` · ${esc(f.brand)}` : ""}</option>`).join("")}</select>
+        <div class="dr-bot">
+          <label><input type="number" inputmode="decimal" data-g="${i}" value="${x.grams ?? ""}" placeholder="g"> g</label>
+          <select data-meal="${i}">${MEAL_TYPES.map(([k, l]) => `<option value="${k}" ${x.meal === k ? "selected" : ""}>${l}</option>`).join("")}</select>
+          <b>${x.food && x.grams ? `${fmtKcal(macroOf(x.food, x.grams).kcal)} kcal` : "—"}</b>
+        </div>
+      </div>`).join("")}</div>
+    <div class="portion-sum"><b>${fmtKcal(tot.kcal)} kcal</b> · ${num(tot.p, 0)} g prot. · ${num(tot.c, 0)} g carb. · ${num(tot.f, 0)} g grasa</div>
+    <button class="btn primary full" id="dc-save" style="margin-top:12px">Guardar ${dictItems.filter((x) => x.food && x.grams).length} alimentos</button>
+    ${dictItems.some((x) => !x.food) ? `<p class="note">Los que tienen ❓ no se guardarán hasta que elijas el alimento. Si no aparece, añádelo antes desde «+ Añadir».</p>` : ""}`;
+  box.querySelectorAll("[data-rm]").forEach((b) => b.addEventListener("click", () => { dictItems.splice(+b.dataset.rm, 1); renderDictItems(date); }));
+  box.querySelectorAll("[data-food]").forEach((s) => s.addEventListener("change", () => {
+    const x = dictItems[+s.dataset.food];
+    x.food = (allFoods || []).find((f) => f.id === Number(s.value)) || null;
+    if (x.food && !x.grams) x.grams = Math.round(gramsFor(x.food, x.qty, x.unit));
+    renderDictItems(date);
+  }));
+  box.querySelectorAll("[data-g]").forEach((inp) => inp.addEventListener("change", () => { dictItems[+inp.dataset.g].grams = Number(inp.value.replace(",", ".")) || null; renderDictItems(date); }));
+  box.querySelectorAll("[data-meal]").forEach((s) => s.addEventListener("change", () => { dictItems[+s.dataset.meal].meal = s.value; }));
+  $("#dc-save").addEventListener("click", async () => {
+    const rows = dictItems.filter((x) => x.food && x.grams).map((x) => ({ date, meal_type: x.meal, food_id: x.food.id, grams: x.grams }));
+    if (!rows.length) return toast("No hay nada que guardar");
+    const { error } = await db.from("meals").insert(rows);
+    check(error);
+    closeSheet();
+    toast(`Guardado: ${rows.length} ${rows.length === 1 ? "alimento" : "alimentos"}`);
+    refreshAfterFood();
+  });
+}
+
+// =====================================================================
+// COMPRA DE LA SEMANA: ¿cuadra con tu objetivo?
+// =====================================================================
+const SHOP_KEY = "mi-tracker-compra";
+const getShop = () => { try { return JSON.parse(localStorage.getItem(SHOP_KEY) || "null") || { text: "", days: 7, outMeals: 0 }; } catch { return { text: "", days: 7, outMeals: 0 }; } };
+const setShop = (v) => { try { localStorage.setItem(SHOP_KEY, JSON.stringify(v)); } catch {} };
+
+function shopHtml() {
+  const sh = getShop();
+  return `
+    <h2 class="section-title">Compra de la semana</h2>
+    <p class="note" style="margin-top:4px">Pega o dicta lo que has comprado (o pásale a Claude la foto del ticket). Te digo si con eso cubres tu objetivo de la semana.</p>
+    <textarea id="sp-text" placeholder="1 kg pechuga de pollo, 12 huevos, 1 kg arroz SOS, 6 yogures griegos, 2 kg plátanos…" style="margin-top:10px;min-height:90px">${esc(sh.text)}</textarea>
+    <div class="grid-2" style="margin-top:8px">
+      <label class="fld">Días que cubre<input type="number" id="sp-days" min="1" max="14" value="${sh.days}"></label>
+      <label class="fld">Comidas fuera de casa<input type="number" id="sp-out" min="0" max="30" value="${sh.outMeals}"></label>
+    </div>
+    <div class="grid-2" style="margin-top:10px">
+      <button class="btn primary full" id="sp-go">Analizar compra</button>
+      <button class="btn outline full" id="sp-claude">Copiar petición para Claude</button>
+    </div>
+    <div id="sp-out-box"></div>`;
+}
+
+function bindShop(target) {
+  const save = () => setShop({ text: $("#sp-text").value, days: Number($("#sp-days").value) || 7, outMeals: Number($("#sp-out").value) || 0 });
+  ["#sp-text", "#sp-days", "#sp-out"].forEach((id) => $(id).addEventListener("input", save));
+  $("#sp-claude").addEventListener("click", async () => {
+    const msg = `Te paso una foto del ticket de la compra. Devuélveme SOLO la lista de lo que he comprado, una línea por producto, con la cantidad TOTAL en gramos o unidades delante y el nombre en español sencillo (ej.: "1200 g pechuga de pollo", "12 huevos", "6 yogur griego", "1000 g arroz"). Nada de precios ni otros textos.`;
+    try { await navigator.clipboard.writeText(msg); toast("Copiado: pégalo en Claude junto a la foto del ticket"); } catch { toast("No se pudo copiar"); }
+  });
+  $("#sp-go").addEventListener("click", async () => {
+    save();
+    const box = $("#sp-out-box");
+    box.innerHTML = `<p class="note">Analizando…</p>`;
+    await loadAllFoods();
+    const items = parseFoodText($("#sp-text").value, "shop");
+    const ok = items.filter((x) => x.food && x.grams);
+    const tot = sumMacros(ok.map((x) => macroOf(x.food, x.grams)));
+    const sh = getShop();
+    // la compra cubre las comidas en casa: se descuentan las de fuera (≈ 1/3 del día cada una)
+    const homeDays = Math.max(0.5, sh.days - sh.outMeals / 3);
+    const per = { kcal: tot.kcal / homeDays, p: tot.p / homeDays, c: tot.c / homeDays, f: tot.f / homeDays };
+    const t = target || {};
+    const verdict = (v, goal, lo = 0.9, hi = 1.1) => !goal ? "" : v < goal * lo ? "down" : v > goal * hi ? "warn" : "up";
+    const row = (label, v, goal, unit) => `<div class="sp-row"><span>${label}</span><b class="${verdict(v, goal)}">${num(v, 0)}${unit}</b><em>${goal ? `objetivo ${num(goal, 0)}${unit}` : ""}</em></div>`;
+    const tips = [];
+    if (t.protein && per.p < t.protein * 0.9) {
+      const miss = (t.protein - per.p) * homeDays;
+      tips.push(`Te faltan ~${num(miss, 0)} g de proteína en la semana: por ejemplo ${num(miss / 0.23 / 1000, 1)} kg más de pechuga de pollo, o ${Math.ceil(miss / 6.9)} huevos, o ${Math.ceil(miss / 16.5)} yogures/skyr proteicos.`);
+    }
+    if (t.target && per.kcal < t.target * 0.85) tips.push(`Te quedarías corto de energía (~${num((t.target - per.kcal) * homeDays, 0)} kcal en la semana): añade carbohidratos como arroz, pasta, avena, pan o fruta.`);
+    if (t.target && per.kcal > t.target * 1.15) tips.push(`Hay más calorías de las que necesitas para ${sh.days} días: o te sobrará comida o te pasarás.`);
+    box.innerHTML = `
+      <div class="imp-box" style="margin-top:12px">
+        <b>Lo que aporta tu compra, por día en casa</b>
+        <div class="sp-rows">
+          ${row("Calorías", per.kcal, t.target, " kcal")}
+          ${row("Proteína", per.p, t.protein, " g")}
+          ${row("Carbohidratos", per.c, t.carbs, " g")}
+          ${row("Grasa", per.f, t.fat, " g")}
+        </div>
+        ${tips.length ? `<div class="imp-notes">${tips.map((x) => `<p>💡 ${esc(x)}</p>`).join("")}</div>` : `<p class="note">✅ Con esta compra cubres bien tu objetivo.</p>`}
+        <details class="reco-more" style="margin-top:8px"><summary>Cómo lo he entendido (${ok.length} de ${items.length})</summary>
+          ${items.map((x) => `<div class="cdd-step"><b>${esc(x.text)}</b><span>${x.food ? `${esc(x.food.name)} · ${num(x.grams, 0)} g` : "❓ no lo reconozco"}</span></div>`).join("")}
+        </details>
+      </div>`;
+  });
 }
 
 // ---------- Hoja para añadir un alimento ----------
