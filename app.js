@@ -853,6 +853,7 @@ let calMonth = null;
 let calChanged = false;
 async function openCalendar(focus) {
   const today = localISO();
+  await loadExercises().catch(() => {});
   calMonth = (focus || today).slice(0, 7);
   const sh = $("#sheet");
   sh.classList.remove("hidden");
@@ -903,11 +904,13 @@ function dayDetailHtml(date, done) {
     let body = "";
     if (k === "run") {
       const steps = (s.pasos || []).map((x) => `<div class="cdd-step"><b>${esc(x.nombre || "")}</b><span>${[x.repeticiones > 1 ? `${x.repeticiones} ×` : "", x.km ? `${x.km} km` : x.minutos ? `${x.minutos} min` : "", x.ritmo ? `a ${esc(x.ritmo)} /km` : "", x.zona ? `· ${esc(x.zona)}` : "", x.recuperacion ? `(rec. ${x.recuperacion.km ? x.recuperacion.km + " km" : (x.recuperacion.minutos || 2) + " min"})` : ""].filter(Boolean).join(" ")}</span></div>`).join("");
-      body = `${s.detalle ? `<p class="cdd-text">${esc(s.detalle)}</p>` : ""}${steps}
+      const st = strengthSessionFor(s);
+      const stHtml = st && st !== s ? `<div class="cdd-sub"><b>💪 ${esc(st.titulo || "Fuerza")}</b>${st.ejercicios.map((e) => `<div class="cdd-step"><b>${esc(e.nombre)}</b><span>${e.series || 3} × ${e.segundos != null ? `${e.segundos} s` : e.reps || "?"}${e.kg ? ` (${kgTxt(+e.kg)})` : ""}</span></div>`).join("")}<button class="btn primary full cdd-start" data-date="${date}" style="margin-top:8px">Empezar fuerza</button></div>` : "";
+      body = `${s.detalle ? `<p class="cdd-text">${esc(s.detalle)}</p>` : ""}${steps}${(s.extra || []).some((e) => norm(e.tipo) === "fuerza") ? "" : stHtml}
         <p class="cdd-watch">${p.garmin_workout_id ? "⌚ En tu reloj (Entrenamiento → Calendario)" : String(p.garmin_status || "").startsWith("error") ? "⌚ No se pudo enviar al reloj" : "⌚ Se enviará al reloj en la próxima sincronización"}</p>`;
     } else if (k === "str") {
       body = (s.ejercicios || []).map((e) => `<div class="cdd-step"><b>${esc(e.nombre)}</b><span>${e.series || 3} × ${e.segundos != null ? `${e.segundos} s` : e.reps || "?"}${e.kg ? ` (${kgTxt(+e.kg)})` : ""}</span></div>`).join("")
-        + (date >= localISO() ? `<button class="btn primary full" id="cdd-start" data-date="${date}" style="margin-top:10px">Empezar este entreno</button>` : "");
+        + `<button class="btn primary full cdd-start" data-date="${date}" style="margin-top:10px">${date < localISO() ? "Apuntar este entreno" : "Empezar este entreno"}</button>`;
     } else body = s.detalle ? `<p class="cdd-text">${esc(s.detalle)}</p>` : "";
     parts.push(`<div class="cdd-block"><div class="cdd-h"><i class="cd-${k}"></i><b>${esc(s.titulo || s.tipo)}</b><em>Plan</em></div>${body}</div>`);
   };
@@ -988,13 +991,14 @@ function bindDayDetail() {
     const d = e.currentTarget.dataset.date;
     if (await removePlanDay(d)) { await renderCalendar(d); calChanged = true; }
   });
-  $("#cdd-start")?.addEventListener("click", (e) => {
-    const s = planSessionFor(e.currentTarget.dataset.date);
-    if (!s) return;
-    const r = recoFromClaude({ title: "", state: ["up", ""], sig: [], missing: [] }, s);
+  document.querySelectorAll(".cdd-start").forEach((b) => b.addEventListener("click", async (e) => {
+    const date = e.currentTarget.dataset.date;
+    const st = strengthSessionFor(planSessionFor(date));
+    if (!st) return;
+    await loadExercises();
     closeSheet();
-    startPlannedWorkout(r.plan);
-  });
+    startPlannedWorkout(claudeStrength(st), date);
+  }));
 }
 
 // ---------- plan de la semana (Carreras y Calistenia) ----------
@@ -1079,7 +1083,7 @@ async function loadGym(today) {
 }
 
 // rellena el entreno con la sesión propuesta y abre la pantalla de apuntar
-async function startPlannedWorkout(plan) {
+async function startPlannedWorkout(plan, date = localISO()) {
   if (!plan) return;
   const missing = plan.items.filter((i) => !i.id);
   if (missing.length) {
@@ -1092,7 +1096,7 @@ async function startPlannedWorkout(plan) {
   }
   if (draft.blocks.length && !draft.auto && !confirm("Ya tienes un entreno a medias. ¿Lo sustituyo por esta sesión?")) return;
   draft = {
-    date: localISO(), rpe: "", notes: "",
+    date, rpe: "", notes: "",
     blocks: plan.items.map((i) => ({
       exercise_id: i.id,
       sets: Array.from({ length: i.sets }, () => ({ reps: i.iso ? "" : String(i.num), seconds: i.iso ? String(i.num) : "", kg: i.kg ? String(i.kg) : "", rpe: "", done: false })),
@@ -3422,6 +3426,40 @@ function garminSteps(s) {
 }
 
 
+// ejercicios escritos dentro del texto de una sesión ("…pierna: sentadillas 3×15, búlgara 3×8/pierna, plancha lateral 2×25 s")
+function strengthFromText(text) {
+  const out = [];
+  const pieces = String(text || "").replace(/(\d),(\d)/g, "$1.$2").split(/[,;.]|:|\s+y\s+(?=[a-záéíóúñ])/i);
+  for (const raw of pieces) {
+    const m = raw.trim().match(/^(.*?[a-záéíóúñ)].*?)\s+(\d+)\s*[×xX]\s*(\d+)\s*(s\b|seg|segundos)?\s*(\/\s*pierna|por pierna|por lado|\/\s*lado)?/i);
+    if (!m) continue;
+    let name = m[1].replace(/^(después|luego|y|fuerza|pierna con peso corporal|core)\s+/i, "").trim();
+    if (!name || /\bkm\b|\bmin\b|ritmo|series de/i.test(name)) continue;
+    const tok = foodTokens(name);
+    let best = null, bs = 0;
+    for (const e of exercises || []) {
+      const et = foodTokens(e.name);
+      const hit = tok.filter((t) => et.some((x) => x === t || (t.length > 3 && x.startsWith(t)) || (x.length > 3 && t.startsWith(x)))).length;
+      const sc = hit ? hit / tok.length + hit / et.length : 0;
+      if (sc > bs) { bs = sc; best = e; }
+    }
+    const iso = !!m[4] || (best && bs >= 1 && best.is_isometric);
+    out.push({ nombre: best && bs >= 1 ? best.name : cap(name), series: +m[2], ...(iso ? { segundos: +m[3] } : { reps: +m[3] }),
+      familia: /pierna|sentadilla|b[uú]lgara|zancada|gemelo|gl[uú]teo|peso muerto|step/i.test(name) ? "pierna" : /plancha|core|abdominal|dragon/i.test(name) ? "core" : undefined });
+  }
+  return out;
+}
+
+// sesión de fuerza "de verdad" para un día del plan: la fuerza aparte, o la que viene escrita en el texto de la carrera
+function strengthSessionFor(s) {
+  if (!s) return null;
+  if (norm(s.tipo) === "fuerza" && (s.ejercicios || []).length) return s;
+  const ex = (s.extra || []).find((e) => norm(e.tipo) === "fuerza" && (e.ejercicios || []).length);
+  if (ex) return ex;
+  const parsed = strengthFromText(s.detalle);
+  return parsed.length >= 2 ? { tipo: "fuerza", titulo: /pierna/i.test(s.titulo || s.detalle || "") ? "Pierna" : "Fuerza", ejercicios: parsed } : null;
+}
+
 function claudeStrength(s) {
   const items = (s.ejercicios || []).map((e) => {
     const ex = (exercises || []).find((x) => norm(x.name) === norm(e.nombre));
@@ -3443,7 +3481,7 @@ function recoFromClaude(base, s) {
     const kind = /calidad|series|umbral|tempo|ritmo/.test(sub) ? "hard" : /larga/.test(sub) ? "long" : "easy";
     const steps = (s.pasos || []).map((x) => ({ name: x.nombre || "Bloque", what: x.que || [x.repeticiones > 1 ? `${x.repeticiones} ×` : "", x.km ? `${x.km} km` : x.minutos ? `${x.minutos} min` : "", x.recuperacion ? `(recuperación ${x.recuperacion.km ? x.recuperacion.km + " km" : (x.recuperacion.minutos || 2) + " min"})` : ""].filter(Boolean).join(" "), pace: x.ritmo ? `${x.ritmo} /km` : "", zone: x.zona || "", hard: /z3|z4|z5/i.test(x.zona || "") || +x.repeticiones > 1 }));
     const runPlan = steps.length ? { steps, km: Number(s.km) || 0, min: Number(s.minutos) || 0, tips: s.consejos ? [].concat(s.consejos) : [] } : buildRunPlan({ kind, detail: s.detalle || "" }, "", null);
-    const extraStr = (s.extra || []).find((e) => norm(e.tipo) === "fuerza" && (e.ejercicios || []).length);
+    const extraStr = strengthSessionFor(s);
     return { ...base, title: s.titulo || "Carrera", detail: s.detalle || "", kind, runPlan, plan: extraStr ? claudeStrength(extraStr) : null, why: s.motivo || "Sesión de tu plan de Claude.", alt: `La app recomendaba: ${base.title}.`, fromClaude: true };
   }
   if (tipo === "fuerza" || tipo === "calistenia") {
