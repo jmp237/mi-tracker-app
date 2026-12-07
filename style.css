@@ -536,3 +536,17 @@ body.noscroll { overflow: hidden; }
 .ps-tips { margin-top: 14px; background: rgba(255, 192, 67, .07); border-radius: 14px; padding: 10px 12px; }
 .ps-tips p { font-size: 13px; color: #e5d4a8; line-height: 1.4; }
 .ps-tips p + p { margin-top: 6px; }
+
+/* ---------- Hoy: tarjeta de entreno compacta (el detalle va en "Ver plan") ---------- */
+.reco.compact { padding: 14px 16px; cursor: pointer; }
+.reco.compact:active { transform: scale(.99); }
+.reco.compact .rc-todo { margin-bottom: 10px; }
+.reco.compact .rc-badge { width: 92px; height: 92px; border-width: 8px; }
+.reco.compact .rc-badge b { font-size: 21px; }
+.reco.compact .rc-right { gap: 6px; }
+.reco.compact .rc-row { padding-bottom: 5px; }
+.tl.mini { margin-top: 12px; }
+.tl.mini .tl-bar { height: 5px; margin-top: 0; }
+.tl.mini .tl-now { top: -4px; bottom: -4px; }
+.tl.mini .phase-cap { margin-top: 6px; text-align: left; }
+.section-title.reco-h + .reco.compact { margin-top: 6px; }

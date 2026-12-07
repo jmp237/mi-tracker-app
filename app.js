@@ -445,10 +445,18 @@ function planSheetHtml(r) {
       </div>
       <button class="btn primary full" id="ps-start" style="margin-top:14px">Empezar este entreno</button>`);
   }
-  if (!bits.length) bits.push(`<p class="reco-why">${r.detail}</p>${r.why ? `<p class="reco-why">${r.why}</p>` : ""}`);
+  if (!bits.length) bits.push(`<p class="reco-why">${r.detail}</p>`);
+  const dot = (w) => (w >= 2 ? "down" : w === 1 ? "warn" : "up");
+  const head = `${r.alt ? `<p class="reco-alt" style="margin-top:4px">${r.alt}</p>` : ""}${r.tip ? `<p class="reco-tip"><i></i>${r.tip}</p>` : ""}`;
+  const tail = `
+    ${r.raceDate ? `<h3 class="ps-h">Tu preparación</h3>${phaseTimelineHtml(r.raceDate, r.today, r.label)}` : ""}
+    ${r.why || r.sig.length || r.missing.length ? `<h3 class="ps-h">Por qué te lo recomiendo</h3>
+      ${r.why ? `<p class="reco-why" style="margin-top:4px">${r.why}</p>` : ""}
+      ${r.sig.length ? `<div class="reco-sig">${r.sig.map((x) => `<span><i class="${dot(x.w)}"></i>${x.t}</span>`).join("")}</div>` : ""}
+      ${r.missing.length ? `<p class="reco-why">Para afinarla: ${r.missing.join(" y ")}.</p>` : ""}` : ""}`;
   return `
     <div class="sheet-head"><b>${r.title}</b><button class="icon-btn" id="sh-close" aria-label="Cerrar">✕</button></div>
-    <div class="sheet-body plan-sheet">${bits.join("")}${r.why && (r.runPlan || r.plan) ? `<p class="reco-why" style="margin-top:14px">${r.why}</p>` : ""}</div>`;
+    <div class="sheet-body plan-sheet">${head}${bits.join("")}${tail}</div>`;
 }
 
 function openPlanSheet(r) {
@@ -671,7 +679,7 @@ function recoStats(r) {
 
 // línea temporal de la preparación: cada fase con sus fechas, ancho proporcional a su duración y "Hoy" marcado
 const PHASE_COLORS = { base: "var(--c-prot)", build: "var(--up)", specific: "var(--c-carb)", taper: "var(--c-fat)", raceweek: "var(--c-coral)" };
-function phaseTimelineHtml(raceDate, today, label) {
+function phaseTimelineHtml(raceDate, today, label, mini = false) {
   const dn = (d) => Math.round(Date.parse(d + "T12:00:00") / 864e5);
   const start = today < addDays(raceDate, -140) ? today : addDays(raceDate, -140);
   const segs = [
@@ -687,6 +695,17 @@ function phaseTimelineHtml(raceDate, today, label) {
   const weekNo = Math.floor((t - dn(start)) / 7) + 1, weeks = Math.ceil(total / 7);
   const len = (a, b) => dn(b) - dn(a) + 1;
   const wk = (n) => (n < 7 ? `${n} días` : `${Math.round(n / 7)} sem`);
+  if (mini) return `
+    <div class="tl mini">
+      <div class="tl-bar">
+        ${segs.map(([k, , a, b]) => {
+          const n = len(a, b), fill = Math.min(100, Math.max(0, ((t - dn(a) + 1) / n) * 100));
+          return `<div class="tl-seg" style="flex:${n};--pc:${PHASE_COLORS[k]}"><span style="width:${fill}%"></span></div>`;
+        }).join("")}
+        <div class="tl-now" style="left:${pos}%"></div>
+      </div>
+      <div class="phase-cap">${label} · semana ${Math.max(1, weekNo)} de ${weeks}</div>
+    </div>`;
   return `
     <div class="tl">
       <div class="tl-bar">
@@ -739,29 +758,20 @@ function recoHtml(r) {
   const todoHtml = todo.length ? `<div class="rc-todo"><span>Hoy toca</span>${todo.map(([k, t], i) => `${i ? "<em>+</em>" : ""}<b class="td-${k}">${t}</b>`).join("")}${r.plan && r.kind !== "cali" ? `<small>(opcional, después)</small>` : ""}</div>` : "";
   return `
     <h2 class="section-title reco-h">Entreno de hoy <span class="reco-state ${r.state[0]}"><i></i>${r.state[1]}</span></h2>
-    <div class="reco ${cls}">
+    <div class="reco compact ${cls}" data-open-plan role="button" tabindex="0">
       ${todoHtml}
-      <div class="rc-body" ${r.runPlan || r.plan ? 'data-open-plan role="button" tabindex="0"' : ""}>
+      <div class="rc-body">
         <div class="rc-badge">
           <div class="rc-ic">${icon(ic)}</div>
           ${stats ? `<b>${stats[0][0]}</b><span>${stats[0][1]}</span>` : `<span class="rc-kind">${kindName}</span>`}
         </div>
         <div class="rc-right">
-          <div class="rc-title">${r.title}${r.runPlan || r.plan ? '<span class="rc-more">Ver plan ›</span>' : ""}</div>
+          <div class="rc-title">${r.title}<span class="rc-more">Ver plan ›</span></div>
           ${rows.length ? rows.map(([l, v]) => `<div class="rc-row"><span>${l}</span><b>${v}</b></div>`).join("")
             : `<div class="rc-detail">${r.detail}</div>`}
         </div>
       </div>
-      ${r.alt ? `<p class="reco-alt">${r.alt}</p>` : ""}
-      ${r.plan ? planHtml(r.plan, r.kind === "cali") : ""}
-      ${r.tip ? `<p class="reco-tip"><i></i>${r.tip}</p>` : ""}
-      ${pi >= 0 ? `
-        ${r.raceDate ? phaseTimelineHtml(r.raceDate, r.today, r.label) : ""}` : ""}
-      ${more ? `<details class="reco-more"><summary>Por qué te lo recomiendo</summary>
-        ${r.why ? `<p class="reco-why">${r.why}</p>` : ""}
-        ${r.sig.length ? `<div class="reco-sig">${r.sig.map((s) => `<span><i class="${dot(s.w)}"></i>${s.t}</span>`).join("")}</div>` : ""}
-        ${r.missing.length ? `<p class="reco-why">Para afinarla: ${r.missing.join(" y ")}.</p>` : ""}
-      </details>` : ""}
+      ${pi >= 0 && r.raceDate ? phaseTimelineHtml(r.raceDate, r.today, r.label, true) : ""}
     </div>`;
 }
 
