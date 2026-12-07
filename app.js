@@ -997,6 +997,62 @@ function bindDayDetail() {
   });
 }
 
+// ---------- plan de la semana (Carreras y Calistenia) ----------
+// km previstos de una carrera: de los pasos para el reloj (distancia, o tiempo × ritmo)
+function plannedKm(row) {
+  const walk = (steps) => (steps || []).reduce((s, x) => {
+    if (x.k === "repeat") return s + (x.n || 1) * walk(x.steps);
+    if (x.dist) return s + x.dist / 1000;
+    if (x.secs) { const pace = x.pace ? (x.pace[0] + x.pace[1]) / 2 : 400; return s + x.secs / pace; }
+    return s;
+  }, 0);
+  const g = row.garmin || garminSteps(row.data || {}) || [];
+  return walk(g);
+}
+const sessionsOf = (row) => [row.data, ...((row.data?.extra) || [])].filter(Boolean);
+
+function weekPlanHtml(kind, done, today) {
+  const mon = mondayOf(today), sun = addDays(mon, 6);
+  const rows = planRows.filter((r) => r.date >= mon && r.date <= sun);
+  const items = [];
+  for (const r of rows) for (const s of sessionsOf(r)) {
+    const t = norm(s.tipo);
+    if (kind === "run" && t === "carrera") items.push({ date: r.date, s, km: plannedKm(r === null ? {} : { ...r, data: s, garmin: s === r.data ? r.garmin : null }) });
+    if (kind === "str" && t === "fuerza") items.push({ date: r.date, s, sets: (s.ejercicios || []).reduce((a, e) => a + (Number(e.series) || 3), 0) });
+  }
+  const daysDone = (d) => kind === "run" ? (done[d]?.runs || []) : (done[d]?.wos || []);
+  const doneKm = Object.entries(done).filter(([d]) => d >= mon && d <= sun).reduce((s, [, v]) => s + (v.runs || []).reduce((a, x) => a + (x.distance_m || 0) / 1000, 0), 0);
+  const doneN = Object.entries(done).filter(([d]) => d >= mon && d <= sun).reduce((s, [, v]) => s + (kind === "run" ? v.runs.length : v.wos.length), 0);
+  const head = `<h2 class="section-title tight">Plan de la semana <button class="btn link wp-cal">Calendario ›</button></h2>`;
+  if (!items.length) return `${head}<p class="note" style="margin-top:4px">${kind === "run" ? "No hay carreras planificadas esta semana." : "No hay sesiones de fuerza planificadas esta semana."} Importa un plan de Claude desde Perfil.</p>`;
+  const planKm = items.reduce((s, x) => s + (x.km || 0), 0);
+  const planSets = items.reduce((s, x) => s + (x.sets || 0), 0);
+  const pct = kind === "run" ? (planKm ? Math.min(100, (doneKm / planKm) * 100) : 0) : Math.min(100, (doneN / items.length) * 100);
+  const sub = (s) => kind === "run" ? (norm(s.subtipo).match(/calidad|larga/) ? (norm(s.subtipo).includes("larga") ? "larga" : "calidad") : "suave") : `${(s.ejercicios || []).length} ejercicios`;
+  return `${head}
+    <div class="wp-sum">
+      <div><b>${items.length}</b><span>${kind === "run" ? "carreras" : "sesiones"}</span></div>
+      <div><b>${kind === "run" ? `${num(planKm, 0)} km` : planSets}</b><span>${kind === "run" ? "previstos" : "series previstas"}</span></div>
+      <div><b class="up">${kind === "run" ? `${num(doneKm, 1)} km` : doneN}</b><span>hecho</span></div>
+    </div>
+    <div class="kbar" style="margin:8px 0 2px"><span style="width:${pct}%"></span></div>
+    <div class="wp-list">${items.map((x) => {
+      const did = daysDone(x.date).length > 0;
+      const st = did ? `<b class="cd-done">✓</b>` : x.date === today ? `<em class="wp-today">hoy</em>` : x.date < today ? `<em class="wp-miss">—</em>` : "";
+      return `<button class="wp-row ${x.date === today ? "today" : ""}" data-day="${x.date}">
+        <span class="wp-d">${WD[(new Date(x.date + "T12:00").getDay() + 6) % 7]} ${Number(x.date.slice(8))}</span>
+        <span class="wp-t"><b>${esc(x.s.titulo || x.s.tipo)}</b><small>${sub(x.s)}</small></span>
+        <span class="wp-v">${kind === "run" ? (x.km ? `${num(x.km, x.km < 10 ? 1 : 0)} km` : "") : `${x.sets} series`}</span>
+        <span class="wp-s">${st}</span>
+      </button>`;
+    }).join("")}</div>`;
+}
+
+function bindWeekPlan(root) {
+  root.querySelectorAll(".wp-row").forEach((b) => b.addEventListener("click", () => openCalendar(b.dataset.day)));
+  root.querySelector(".wp-cal")?.addEventListener("click", () => openCalendar(localISO()));
+}
+
 // ejercicios + historial de los últimos 60 días para la sesión de fuerza
 async function loadGym(today) {
   await loadExercises();
@@ -1655,6 +1711,8 @@ async function viewCarreras() {
   if (runDetail) return renderRunDetail(runDetail);
   const el = $("#view-carreras");
   const today = localISO();
+  await loadPlan().catch(console.error);
+  const weekDoneC = await loadDone(mondayOf(today), addDays(mondayOf(today), 6)).catch(() => ({}));
   const [{ data: runs, error }, preds] = await Promise.all([
     db.from("garmin_activities")
       .select("activity_id,date,name,distance_m,duration_s,avg_hr,aerobic_te,elevation_gain_m,vo2max,hr_zones_s,training_label")
@@ -1718,7 +1776,9 @@ async function viewCarreras() {
       </div>
     </div>
 
-    <h2 class="section-title tight">Forma física</h2>
+    ${weekPlanHtml("run", weekDoneC, today)}
+
+    <h2 class="section-title">Forma física</h2>
     <div class="mini-grid">
       <div class="mini">
         <div class="mini-label">VO2 máx.</div>
@@ -1768,6 +1828,7 @@ async function viewCarreras() {
       $("#c-delta").innerHTML = `<span class="when">${niceDate(pts[i].date)}${dayKm ? ` · corriste ${num(dayKm)} km` : ""}</span>`;
     },
   });
+  bindWeekPlan(el);
   miniChart("cv", vo2Pts, (v) => v, "Corre con GPS para ver tu VO2 máx.");
   miniChart("cp", pMarPts, fmtTime, "Sin predicciones todavía", false);
   bindRanges("c-ranges", (r) => { runRange = Number(r); viewCarreras(); });
@@ -1994,6 +2055,8 @@ function bindCalisteniaCommon() {
 async function renderExerciseList(stats) {
   const el = $("#view-progreso");
   const today = localISO();
+  await loadPlan().catch(console.error);
+  const weekDoneS = await loadDone(mondayOf(today), addDays(mondayOf(today), 6)).catch(() => ({}));
   const monday = mondayOf(today);
   const lastMonday = addDays(monday, -7);
   const withData = exercises.filter((e) => stats[e.id]);
@@ -2063,7 +2126,9 @@ async function renderExerciseList(stats) {
       </div>
     </div>
 
-    <h2 class="section-title tight">Mis ejercicios</h2>
+    ${weekPlanHtml("str", weekDoneS, today)}
+
+    <h2 class="section-title">Mis ejercicios</h2>
     <div class="tiles" id="pl-list">
       ${withData.map((e) => {
         const u = unitsOf(e);
@@ -2094,6 +2159,7 @@ async function renderExerciseList(stats) {
     },
   });
   bindRanges("pl-ranges", (r) => { pgListRange = Number(r); viewProgreso(); });
+  bindWeekPlan(el);
   $("#pl-list").addEventListener("click", (e) => {
     const r = e.target.closest("[data-ex]");
     if (r) openExercise(Number(r.dataset.ex));
@@ -3291,7 +3357,7 @@ let planInDb = true;
 
 async function loadPlan() {
   const { data, error } = await db.from("planned_sessions")
-    .select("date,tipo,titulo,data,garmin_status,garmin_workout_id").eq("deleted", false).order("date");
+    .select("date,tipo,titulo,data,garmin,garmin_status,garmin_workout_id").eq("deleted", false).order("date");
   if (error) {
     // la tabla aún no existe: se usa el plan guardado en el móvil
     planInDb = false;
