@@ -481,3 +481,22 @@ body.noscroll { overflow: hidden; }
 .tick { width: 32px; height: 32px; border-radius: 50%; border: 1.5px solid var(--faint); background: none; color: var(--muted); font-weight: 700; font-size: 13px; cursor: pointer; padding: 0; }
 .tick.on { background: var(--up); border-color: var(--up); color: #000; font-size: 16px; }
 .set-row.done input { background: rgba(47, 214, 123, .08); color: var(--up); }
+
+/* ---------- Hoy: línea temporal de la maratón ---------- */
+.tl { margin-top: 16px; }
+.tl-bar { position: relative; display: flex; gap: 3px; height: 10px; margin-top: 22px; }
+.tl-seg { position: relative; min-width: 6px; border-radius: 5px; overflow: hidden; background: color-mix(in srgb, var(--pc) 22%, #1f1f22); }
+.tl-seg span { position: absolute; inset: 0 auto 0 0; background: var(--pc); border-radius: 5px; }
+.tl-now { position: absolute; top: -6px; bottom: -6px; width: 2px; margin-left: -1px; background: #fff; border-radius: 1px; box-shadow: 0 0 0 2px #0b0b0c; }
+.tl-now b { position: absolute; bottom: calc(100% + 3px); left: 50%; transform: translateX(-50%); font-size: 10px; font-weight: 800; background: #fff; color: #000; padding: 1px 6px; border-radius: 999px; white-space: nowrap; }
+.tl-ends { display: flex; justify-content: space-between; font-size: 10px; color: var(--muted); margin-top: 6px; font-weight: 600; }
+.tl-legend { margin-top: 10px; display: grid; gap: 0; }
+.tl-legend > div { display: grid; grid-template-columns: 10px 1fr auto 52px; gap: 8px; align-items: center; font-size: 12px; padding: 5px 0; border-bottom: 1px solid #1f1f22; color: var(--muted); }
+.tl-legend > div:last-child { border-bottom: 0; }
+.tl-legend i { width: 8px; height: 8px; border-radius: 50%; }
+.tl-legend b { font-weight: 600; color: #c7c7cc; }
+.tl-legend em { font-style: normal; text-align: right; font-weight: 600; }
+.tl-legend .now b { color: var(--text); font-weight: 800; }
+.tl-legend .now em { color: #000; background: #fff; border-radius: 999px; padding: 1px 0; text-align: center; font-size: 11px; }
+.tl-legend .past { opacity: .45; }
+.tl .phase-cap { margin-top: 8px; }

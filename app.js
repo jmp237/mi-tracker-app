@@ -27,6 +27,7 @@ function mondayOf(iso) {
   return localISO(d);
 }
 const niceDate = (iso) => cap(new Date(iso + "T12:00:00").toLocaleDateString("es-ES", { weekday: "short", day: "numeric", month: "short" }));
+const kgTxt = (v) => (v > 0 ? "+" : "−") + String(Math.abs(v)).replace(".", ",") + " kg";
 const shortDate = (iso) => new Date(iso + "T12:00:00").toLocaleDateString("es-ES", { day: "numeric", month: "short" });
 function paceSec(seconds, meters) { return seconds && meters ? seconds / (meters / 1000) : null; }
 function fmtPace(s) { return s ? `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, "0")}` : "–"; }
@@ -522,7 +523,7 @@ function recommendToday({ today, ck, g, runs, wos, daily, race, gym }) {
   const missing = [];
   if (!ck?.energy) missing.push("haz el check-in");
   if (!g.sleep_seconds) missing.push("duerme con el reloj puesto (sueño, HRV y pulso en reposo)");
-  return { ...r, label, phaseKey: phase.key, state, sig: sig.sort((a, b) => b.w - a.w), tip, missing };
+  return { ...r, label, phaseKey: phase.key, raceDate: daysTo != null && daysTo >= 0 ? race.race_date : null, today, state, sig: sig.sort((a, b) => b.w - a.w), tip, missing };
 }
 
 // tema (color + icono) de cada tipo de entreno
@@ -542,6 +543,44 @@ function recoStats(r) {
   m = r.detail.match(/^(\d+–\d+) min · (.+)$/);
   if (m) return [[m[1], "min"], [cap(m[2]), "contenido"]];
   return null;
+}
+
+// línea temporal de la preparación: cada fase con sus fechas, ancho proporcional a su duración y "Hoy" marcado
+const PHASE_COLORS = { base: "var(--c-prot)", build: "var(--up)", specific: "var(--c-carb)", taper: "var(--c-fat)", raceweek: "var(--c-coral)" };
+function phaseTimelineHtml(raceDate, today, label) {
+  const dn = (d) => Math.round(Date.parse(d + "T12:00:00") / 864e5);
+  const start = today < addDays(raceDate, -140) ? today : addDays(raceDate, -140);
+  const segs = [
+    ["base", "Base", start, addDays(raceDate, -113)],
+    ["build", "Construcción", addDays(raceDate, -112), addDays(raceDate, -64)],
+    ["specific", "Específica", addDays(raceDate, -63), addDays(raceDate, -22)],
+    ["taper", "Afinado", addDays(raceDate, -21), addDays(raceDate, -8)],
+    ["raceweek", "Semana de carrera", addDays(raceDate, -7), raceDate],
+  ].filter(([, , a, b]) => dn(b) >= dn(a));
+  const total = dn(raceDate) - dn(start) + 1;
+  const t = dn(today);
+  const pos = Math.min(100, Math.max(0, ((t - dn(start) + 0.5) / total) * 100));
+  const weekNo = Math.floor((t - dn(start)) / 7) + 1, weeks = Math.ceil(total / 7);
+  const len = (a, b) => dn(b) - dn(a) + 1;
+  const wk = (n) => (n < 7 ? `${n} días` : `${Math.round(n / 7)} sem`);
+  return `
+    <div class="tl">
+      <div class="tl-bar">
+        ${segs.map(([k, , a, b]) => {
+          const n = len(a, b), fill = Math.min(100, Math.max(0, ((t - dn(a) + 1) / n) * 100));
+          return `<div class="tl-seg" style="flex:${n};--pc:${PHASE_COLORS[k]}"><span style="width:${fill}%"></span></div>`;
+        }).join("")}
+        <div class="tl-now" style="left:${pos}%"><b>Hoy</b></div>
+      </div>
+      <div class="tl-ends"><span>${shortDate(start)}</span><span>🏁 ${shortDate(raceDate)}</span></div>
+      <div class="tl-legend">
+        ${segs.map(([k, l, a, b]) => {
+          const now = t >= dn(a) && t <= dn(b), past = t > dn(b);
+          return `<div class="${now ? "now" : past ? "past" : ""}"><i style="background:${PHASE_COLORS[k]}"></i><b>${l}</b><span>${shortDate(a)} – ${shortDate(b)}</span><em>${now ? "ahora" : wk(len(a, b))}</em></div>`;
+        }).join("")}
+      </div>
+      <div class="phase-cap">${label} · semana ${Math.max(1, weekNo)} de ${weeks}</div>
+    </div>`;
 }
 
 function planHtml(p, open) {
@@ -585,8 +624,7 @@ function recoHtml(r) {
       ${r.plan ? planHtml(r.plan, r.kind === "cali") : ""}
       ${r.tip ? `<p class="reco-tip"><i></i>${r.tip}</p>` : ""}
       ${pi >= 0 ? `
-        <div class="phase">${PHASES.map(([k, l], i) => `<div class="${i < pi ? "past" : i === pi ? "now" : ""}"><i></i><span>${l}</span></div>`).join("")}</div>
-        <div class="phase-cap">${r.label}</div>` : ""}
+        ${r.raceDate ? phaseTimelineHtml(r.raceDate, r.today, r.label) : ""}` : ""}
       ${more ? `<details class="reco-more"><summary>Por qué te lo recomiendo</summary>
         ${r.why ? `<p class="reco-why">${r.why}</p>` : ""}
         ${r.sig.length ? `<div class="reco-sig">${r.sig.map((s) => `<span><i class="${dot(s.w)}"></i>${s.t}</span>`).join("")}</div>` : ""}
@@ -885,18 +923,26 @@ function openWorkout() {
 
 // ---------- Mi rutina: tus ejercicios de siempre, autorrellenados con el último entreno ----------
 const USER_EXERCISES = [
-  ["Dominadas con banda", "tirón", 2, false],
   ["Curl de bíceps", "tirón", 8, false],
   ["Fondos de tríceps", "empuje", 6, false],
   ["Dragon flag (progresión)", "core", 5, false],
 ];
-const ROUTINE_DEFAULT = ["Dominadas con banda", "Fondos en paralelas", "Remo australiano", "Curl de bíceps",
+const ROUTINE_DEFAULT = ["Dominadas", "Fondos en paralelas", "Remo australiano", "Curl de bíceps",
   "Dragon flag (progresión)", "Fondos de tríceps", "Plancha"];
 const ROUTINE_KEY = "mi-tracker-rutina";
 let lastSets = {};          // exercise_id → series del último día que lo hiciste
 let editingRoutine = false;
 
 async function ensureUserExercises() {
+  // "Dominadas con banda" ya no es un ejercicio aparte: son Dominadas con lastre negativo (−15 = banda de 15 kg).
+  // Si se llegó a crear y no tiene series, se borra; si tiene, se pasan a Dominadas.
+  const banda = exercises.find((e) => e.name === "Dominadas con banda");
+  const dom = exercises.find((e) => e.name === "Dominadas");
+  if (banda && dom) {
+    await db.from("workout_sets").update({ exercise_id: dom.id }).eq("exercise_id", banda.id);
+    const { error } = await db.from("exercises").delete().eq("id", banda.id);
+    if (!error) await loadExercises(true);
+  }
   const missing = USER_EXERCISES.filter(([n]) => !exercises.some((e) => e.name === n));
   if (!missing.length) return;
   const { error } = await db.from("exercises").upsert(
@@ -908,7 +954,11 @@ async function ensureUserExercises() {
 function routineIds() {
   let ids = null;
   try { ids = JSON.parse(localStorage.getItem(ROUTINE_KEY) || "null"); } catch { ids = null; }
-  if (!Array.isArray(ids)) ids = ROUTINE_DEFAULT.map((n) => exercises.find((e) => e.name === n)?.id).filter(Boolean);
+  if (Array.isArray(ids)) {
+    const dom = exercises.find((e) => e.name === "Dominadas");
+    ids = ids.map((id) => (exById(id) ? id : dom?.id)).filter((id, i, a) => id && a.indexOf(id) === i);
+  }
+  if (!Array.isArray(ids) || !ids.length) ids = ROUTINE_DEFAULT.map((n) => exercises.find((e) => e.name === n)?.id).filter(Boolean);
   return ids.filter((id) => exById(id));
 }
 const saveRoutine = (ids) => { try { localStorage.setItem(ROUTINE_KEY, JSON.stringify(ids)); } catch {} };
@@ -1059,13 +1109,13 @@ function renderBlocks() {
           <b>${esc(ex?.name || "¿?")}<span class="fam">${esc(cap(ex?.family || ""))}${iso ? " · isométrico" : ""}</span></b>
           <button class="btn link muted" data-act="del-block" data-b="${bi}">Quitar</button>
         </div>
-        ${lastSets[b.exercise_id] ? `<div class="last-hint">Último día (${shortDate(lastSets[b.exercise_id].date)}): ${lastSets[b.exercise_id].sets.map((x) => (iso ? x.seconds + " s" : x.reps) + (x.extra_weight_kg ? ` +${x.extra_weight_kg} kg` : "")).join(" · ")}</div>` : ""}
-        <div class="set-row set-head"><span>✓</span><span>${iso ? "Seg" : "Reps"}</span><span>Lastre kg</span><span>RPE</span><span></span></div>
+        ${lastSets[b.exercise_id] ? `<div class="last-hint">Último día (${shortDate(lastSets[b.exercise_id].date)}): ${lastSets[b.exercise_id].sets.map((x) => (iso ? x.seconds + " s" : x.reps) + (x.extra_weight_kg ? ` ${kgTxt(x.extra_weight_kg)}` : "")).join(" · ")}</div>` : ""}
+        <div class="set-row set-head"><span>✓</span><span>${iso ? "Seg" : "Reps"}</span><span>Kg (− banda)</span><span>RPE</span><span></span></div>
         ${b.sets.map((s, si) => `
           <div class="set-row ${s.done ? "done" : ""}">
             <button class="tick ${s.done ? "on" : ""}" data-act="tick" data-b="${bi}" data-s="${si}" aria-label="Serie hecha">${s.done ? "✓" : si + 1}</button>
             <input type="number" inputmode="numeric" min="0" data-b="${bi}" data-s="${si}" data-f="${iso ? "seconds" : "reps"}" value="${esc(iso ? s.seconds : s.reps)}">
-            <input type="number" inputmode="decimal" step="0.5" data-b="${bi}" data-s="${si}" data-f="kg" value="${esc(s.kg)}" placeholder="0">
+            <input type="number" step="0.5" data-b="${bi}" data-s="${si}" data-f="kg" value="${esc(s.kg)}" placeholder="0" title="Lastre en kg; negativo = banda (−15)">
             <input type="number" inputmode="numeric" min="1" max="10" data-b="${bi}" data-s="${si}" data-f="rpe" value="${esc(s.rpe)}">
             <button class="x" data-act="del-set" data-b="${bi}" data-s="${si}" aria-label="Borrar serie">✕</button>
           </div>`).join("")}
@@ -1112,7 +1162,7 @@ function workoutRowHtml(w) {
   const lines = Object.entries(byEx).map(([id, sets]) => {
     const ex = exById(id);
     const vals = sets.sort((a, b) => a.set_number - b.set_number)
-      .map((s) => (ex?.is_isometric ? `${s.seconds}s` : s.reps) + (s.extra_weight_kg ? `+${s.extra_weight_kg}kg` : ""));
+      .map((s) => (ex?.is_isometric ? `${s.seconds}s` : s.reps) + (s.extra_weight_kg ? ` ${kgTxt(s.extra_weight_kg)}` : ""));
     return `${esc(ex?.name || "¿?")} · ${vals.join(" / ")}`;
   });
   const total = (w.workout_sets || []).length;
@@ -1446,7 +1496,7 @@ async function loadExerciseStats() {
     day.sets.push({ n: s.set_number, v, kg: s.extra_weight_kg || 0 });
     day.best = Math.max(day.best, v);
     day.total += v;
-    day.kg = Math.max(day.kg, s.extra_weight_kg || 0);
+    day.kg = day.sets.length === 1 ? (s.extra_weight_kg || 0) : Math.max(day.kg, s.extra_weight_kg || 0);
   }
   for (const ex of Object.values(stats)) for (const d of Object.values(ex)) d.sets.sort((a, b) => a.n - b.n);
   return stats;
@@ -1661,7 +1711,7 @@ function renderExerciseDetail(stats, ex) {
     ${kv([
       ["Récord", `${record}${u.short}`],
       ["Fecha récord", recordDate ? shortDate(recordDate) : "–"],
-      ["Lastre máx.", maxKg ? `${num(maxKg, 1)} kg` : "–"],
+      [maxKg < 0 ? "Banda más ligera" : "Lastre máx.", maxKg ? kgTxt(maxKg) : "–"],
       ["Sesiones", dates.length],
       ["Series/sesión", num(totalSets / dates.length, 1)],
       ["Frecuencia", `${num(last4w / 4, 1)}/sem`],
@@ -1671,7 +1721,7 @@ function renderExerciseDetail(stats, ex) {
     <div class="rows">
       ${[...dates].reverse().slice(0, 30).map((d) => {
         const day = days[d];
-        const detail = day.sets.map((s) => `${s.v}${s.kg ? `<span class="muted"> +${num(s.kg, s.kg % 1 ? 1 : 0)} kg</span>` : ""}`).join(" · ");
+        const detail = day.sets.map((s) => `${s.v}${s.kg ? `<span class="muted"> ${kgTxt(s.kg)}</span>` : ""}`).join(" · ");
         return row({ t: niceDate(d), s: detail, rt: `${day.total}${u.short}`, rs: `${day.sets.length} series` });
       }).join("")}
     </div>`;
