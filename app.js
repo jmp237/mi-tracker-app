@@ -3629,9 +3629,37 @@ function importHtml() {
     ${planRows.length ? `
       <div class="routine" style="margin-top:14px">
         <div class="rt-head"><b>Plan cargado</b><button class="btn link muted" id="im-del">Borrar plan</button></div>
+        <div class="grid-2" style="margin-bottom:10px">
+          <button class="btn outline full" id="im-exp-copy">Copiar plan</button>
+          <button class="btn outline full" id="im-exp-share">Compartir / guardar</button>
+        </div>
         <div class="rt-list">${next.length ? next.slice(0, 14).map((x) => `<span><b>${niceDate(x.date)} · ${esc(x.titulo || x.tipo)}</b><em>${esc(x.tipo || "")}${watch(x)}</em></span>`).join("") : `<span><b>No quedan sesiones futuras</b><em></em></span>`}</div>
       </div>
       ${planInDb ? `<p class="note">Las carreras del plan se envían a tu reloj en la próxima sincronización (L-V 10:30, sáb 14:00, dom 13:30). Ábrelas en el reloj en Entrenamiento → Calendario.</p>` : `<p class="note">El plan está guardado solo en este móvil: falta crear la tabla en Supabase para mandarlo al reloj.</p>`}` : ""}`;
+}
+
+// ---------- exportar el plan cargado (mismo formato que se importa) ----------
+function planToJson(fromDate = null) {
+  const sesiones = [];
+  for (const r of planRows) {
+    if (fromDate && r.date < fromDate) continue;
+    const { extra, ...main } = r.data || {};
+    sesiones.push({ ...main, fecha: r.date });
+    for (const e of extra || []) { const { extra: _x, ...ex } = e; sesiones.push({ ...ex, fecha: r.date }); }
+  }
+  return { mi_tracker_plan: 1, exportado: localISO(), sesiones };
+}
+const planToText = (fromDate) => "```json\n" + JSON.stringify(planToJson(fromDate), null, 2) + "\n```";
+
+// resumen legible del plan para el export a Claude
+function planSummaryLines(fromDate) {
+  return planRows.filter((r) => !fromDate || r.date >= fromDate).flatMap((r) => [r.data, ...((r.data?.extra) || [])].filter(Boolean).map((s) => {
+    const t = norm(s.tipo);
+    const what = t === "carrera" ? (s.detalle || (s.pasos || []).map((p) => [p.nombre, p.repeticiones > 1 ? `${p.repeticiones}×` : "", p.km ? `${p.km} km` : p.minutos ? `${p.minutos} min` : "", p.ritmo ? `a ${p.ritmo}` : ""].filter(Boolean).join(" ")).join(" + "))
+      : t === "fuerza" ? (s.ejercicios || []).map((e) => `${e.nombre} ${e.series || 3}×${e.segundos != null ? e.segundos + "s" : e.reps || "?"}${e.kg ? ` (${e.kg} kg)` : ""}`).join(", ")
+      : s.detalle || "";
+    return `- ${r.date} · ${s.tipo} · ${s.titulo || ""}${what ? ` — ${what}` : ""}`;
+  }));
 }
 
 function bindImport() {
@@ -3670,6 +3698,17 @@ function bindImport() {
   $("#im-paste").addEventListener("click", async () => {
     try { const t = await navigator.clipboard.readText(); $("#im-text").value = t; doImport(t); }
     catch { toast("No se pudo leer el portapapeles: pégalo a mano en el cuadro"); }
+  });
+  $("#im-exp-copy")?.addEventListener("click", async () => {
+    try { await navigator.clipboard.writeText(planToText()); toast(`Plan copiado (${planToJson().sesiones.length} sesiones)`); }
+    catch { toast("No se pudo copiar: prueba con «Compartir / guardar»"); }
+  });
+  $("#im-exp-share")?.addEventListener("click", async () => {
+    const file = new File([JSON.stringify(planToJson(), null, 2)], `plan-${localISO()}.json`, { type: "application/json" });
+    try {
+      if (navigator.canShare?.({ files: [file] })) await navigator.share({ files: [file], title: "Mi plan de entrenamiento" });
+      else { const a = document.createElement("a"); a.href = URL.createObjectURL(file); a.download = file.name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000); toast("Plan descargado"); }
+    } catch (err) { if (err?.name !== "AbortError") toast("No se pudo exportar"); }
   });
   $("#im-del")?.addEventListener("click", async () => {
     if (!confirm("¿Borrar el plan importado? También se quitará del reloj en la próxima sincronización.")) return;
@@ -3758,6 +3797,14 @@ async function buildExport(days) {
   for (const m of meals.data || []) { const x = macroOf(m.food, m.grams); const d = (md[m.date] ??= { kcal: 0, p: 0, c: 0, f: 0 }); d.kcal += x.kcal; d.p += x.p; d.c += x.c; d.f += x.f; }
   L.push(t(Object.keys(md).sort().map((d) => [d, Math.round(md[d].kcal), Math.round(md[d].p), Math.round(md[d].c), Math.round(md[d].f)]), ["Fecha", "kcal", "proteína g", "carbos g", "grasa g"]));
   if (target.target) L.push(`Objetivo actual de la app: ${Math.round(target.target)} kcal · ${Math.round(target.protein)} g proteína · ${Math.round(target.carbs)} g carbos · ${Math.round(target.fat)} g grasa.`);
+
+  // el plan que tienes cargado (desde hoy), para que Claude lo tenga en cuenta o lo modifique
+  await loadPlan().catch(() => {});
+  const planLines = planSummaryLines(today);
+  if (planLines.length) {
+    L.push(`\n## Mi plan cargado (desde hoy)\nEs el plan que tengo en la app (y en el reloj). Si lo cambias, devuélvelo completo en el formato JSON del principio.`);
+    L.push(planLines.join("\n"));
+  }
 
   L.push(`\n## Mi pregunta\n(escribe aquí tu pregunta)`);
   return L.join("\n");
