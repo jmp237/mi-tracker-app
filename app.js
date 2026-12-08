@@ -2352,12 +2352,13 @@ function macroBars(tot, t) {
  *   + ajuste del objetivo (déficit o superávit)
  */
 async function dayTarget(date) {
-  const [prof, weight, gd, acts, wos] = await Promise.all([
+  const [prof, weight, gd, acts, wos, plan] = await Promise.all([
     db.from("profile").select("*").eq("id", 1).maybeSingle(),
     db.from("body_metrics").select("date,weight_kg").lte("date", date).not("weight_kg", "is", null).order("date", { ascending: false }).limit(1).maybeSingle(),
     db.from("garmin_daily").select("bmr_kcal").eq("date", date).maybeSingle(),
     db.from("garmin_activities").select("calories,duration_s,type,name").eq("date", date),
     db.from("workouts").select("id,garmin_activity_id").eq("date", date),
+    db.from("planned_sessions").select("tipo,data,garmin").eq("date", date).eq("deleted", false).maybeSingle(),
   ]);
   const p = prof.data || {};
   const w = weight.data?.weight_kg ?? null;
@@ -2375,15 +2376,32 @@ async function dayTarget(date) {
   const actList = acts.data || [];
   const exercise = actList.reduce((s, a) => s + Math.max(0, (a.calories || 0) - (bmr ? (bmr * (a.duration_s || 0)) / 86400 : 0)), 0);
   const cali = (wos.data || []).filter((x) => !x.garmin_activity_id).length * CALI_KCAL;
+  // entreno PLANIFICADO para ese día (plan de Claude): cuenta mientras no haya entreno real registrado.
+  // Si mueves la sesión a otro día, el objetivo de los dos días se recalcula solo.
+  const prow = plan.error ? null : plan.data;
+  const ses = prow ? [prow.data, ...((prow.data?.extra) || [])].filter(Boolean) : [];
+  const ranReal = actList.some((a) => /running/i.test(a.type || ""));
+  const strReal = (wos.data || []).length > 0 || actList.some((a) => /strength|fuerza/i.test(a.type || ""));
+  let plannedRunKm = 0, plannedRun = 0, plannedStr = 0;
+  if (!ranReal) {
+    for (const x of ses) if (norm(x.tipo) === "carrera") {
+      const km = plannedKm({ data: x, garmin: x === prow.data ? prow.garmin : null });
+      plannedRunKm += km;
+      plannedRun += km * (w || 70) * 0.9;                  // ≈ 0,9 kcal por kg y km (neto, sin el basal)
+    }
+  }
+  if (!strReal && ses.some((x) => norm(x.tipo) === "fuerza" || (norm(x.tipo) === "carrera" && strengthSessionFor(x) && strengthSessionFor(x) !== x))) plannedStr = CALI_KCAL;
+  const planned = Math.round(plannedRun + plannedStr);
+  const plannedLabel = [plannedRunKm ? `carrera ~${num(plannedRunKm, 0)} km` : "", plannedStr ? "fuerza" : ""].filter(Boolean).join(" + ");
   const adjust = p.kcal_adjust || 0;
-  const target = base ? base + exercise + cali + adjust : null;
+  const target = base ? base + exercise + cali + planned + adjust : null;
   // sin peso registrado se usa 70 kg para poder enseñar un objetivo orientativo
   const wEff = w || 70;
   const protein = wEff * (p.protein_per_kg || 1.8);
   const fat = wEff * 0.9;
   const carbs = target ? Math.max(0, (target - protein * 4 - fat * 9) / 4) : wEff * 5; // 5 g/kg: corredor de fondo
   const macroEstimated = !w;
-  return { profile: p, weight: w, macroEstimated, bmr, bmrSource, factor, base, exercise, cali, adjust, target, protein, fat, carbs, acts: actList };
+  return { profile: p, weight: w, macroEstimated, bmr, bmrSource, factor, base, exercise, cali, planned, plannedLabel, adjust, target, protein, fat, carbs, acts: actList };
 }
 
 async function viewComida() {
@@ -2467,10 +2485,11 @@ async function viewComida() {
       ["Día a día", `×${num(t.factor, 2)}`],
       ["Ejercicio (reloj)", `${fmtKcal(t.exercise)} kcal`],
       ["Calistenia (est.)", `${fmtKcal(t.cali)} kcal`],
+      ...(t.planned ? [[`Previsto (${t.plannedLabel})`, `${fmtKcal(t.planned)} kcal`]] : []),
       ["Ajuste objetivo", `${t.adjust > 0 ? "+" : ""}${fmtKcal(t.adjust)} kcal`],
       ["Objetivo", `<b>${fmtKcal(t.target)} kcal</b>`],
     ]) : `<p class="empty">Rellena tu perfil (altura, peso, edad) para calcular cuánto gastas.</p>`}
-    ${t.bmr ? `<p class="note">Basal calculado con ${t.bmrSource}. El ejercicio sale del reloj; la calistenia sin reloj se estima en ${CALI_KCAL} kcal por sesión.</p>` : ""}
+    ${t.bmr ? `<p class="note">Basal calculado con ${t.bmrSource}. El ejercicio sale del reloj; la calistenia sin reloj se estima en ${CALI_KCAL} kcal por sesión.${t.planned ? " «Previsto» es el entreno de tu plan para ese día: se cambia por el real cuando lo registras, y si mueves la sesión de día, el objetivo se recalcula." : ""}</p>` : ""}
 
     <h2 class="section-title">Tendencia</h2>
     <div class="mini-grid">
