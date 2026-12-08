@@ -2312,7 +2312,7 @@ window.addEventListener("popstate", closeDetail);
 // COMIDA
 // =====================================================================
 const MEAL_TYPES = [["desayuno", "Desayuno"], ["comida", "Comida"], ["merienda", "Merienda"], ["cena", "Cena"], ["snack", "Picoteo"]];
-const CALI_KCAL = 250;   // estimación por sesión de calistenia que no está grabada en el reloj
+const CALI_KCAL = 150;   // estimación neta por sesión de calistenia (40–50 min con descansos) que no está grabada en el reloj
 let foodDate = null;     // día que estás viendo en Comida (null = hoy)
 let foodRange = 7;
 
@@ -3168,7 +3168,8 @@ function showNewFood(name = "") {
 // =====================================================================
 let prevView = "hoy";
 const GOALS = [["perder grasa", -400, "Perder grasa (−400 kcal; menos en días de carrera)"], ["mantener", 0, "Mantener"], ["ganar músculo", 250, "Ganar músculo (+250 kcal)"]];
-const ACTIVITY = [[1.2, "Sentado casi todo el día"], [1.375, "De pie a ratos / camino algo"], [1.5, "Bastante activo (trabajo de pie)"], [1.7, "Trabajo físico"]];
+// solo la actividad FUERA de los entrenos (los entrenos se suman aparte)
+const ACTIVITY = [[1.25, "Sentado casi todo el día (estudio / oficina)"], [1.35, "Sentado, pero camino bastante"], [1.45, "De pie gran parte del día"], [1.6, "Trabajo físico"]];
 
 const closestFactor = (f) => ACTIVITY.reduce((best, [v]) => (Math.abs(v - (f || 1.375)) < Math.abs(best - (f || 1.375)) ? v : best), ACTIVITY[0][0]);
 
