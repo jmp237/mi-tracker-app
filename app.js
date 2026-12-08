@@ -2356,7 +2356,7 @@ async function dayTarget(date) {
     db.from("profile").select("*").eq("id", 1).maybeSingle(),
     db.from("body_metrics").select("date,weight_kg").lte("date", date).not("weight_kg", "is", null).order("date", { ascending: false }).limit(1).maybeSingle(),
     db.from("garmin_daily").select("bmr_kcal").eq("date", date).maybeSingle(),
-    db.from("garmin_activities").select("calories,duration_s,type,name").eq("date", date),
+    db.from("garmin_activities").select("calories,duration_s,type,name,distance_m,training_label,aerobic_te").eq("date", date),
     db.from("workouts").select("id,garmin_activity_id").eq("date", date),
     db.from("planned_sessions").select("tipo,data,garmin").eq("date", date).eq("deleted", false).maybeSingle(),
   ]);
@@ -2394,7 +2394,20 @@ async function dayTarget(date) {
   if (!strReal && ses.some((x) => norm(x.tipo) === "fuerza" || (norm(x.tipo) === "carrera" && strengthSessionFor(x) && strengthSessionFor(x) !== x))) plannedStr = CALI_KCAL;
   const planned = Math.round(plannedRun + plannedStr);
   const plannedLabel = [plannedRunKm ? `carrera ~${num(plannedRunKm, 0)} km` : "", plannedStr ? "fuerza" : ""].filter(Boolean).join(" + ");
-  const adjust = p.kcal_adjust || 0;
+  // déficit variable (si el objetivo es perder grasa): completo en descanso y fuerza,
+  // la mitad en rodajes suaves y nada en series o tirada larga, para rendir y recuperar
+  const goalAdj = p.kcal_adjust || 0;
+  let dayKind = "rest";
+  const realRuns = actList.filter((a) => /running/i.test(a.type || ""));
+  if (realRuns.length) {
+    const hard = realRuns.some((a) => isHardRun(a) || (a.distance_m || 0) >= 12000);
+    dayKind = hard ? "key" : "easy";
+  } else if (ses.some((x) => norm(x.tipo) === "carrera")) {
+    const run = ses.find((x) => norm(x.tipo) === "carrera");
+    dayKind = /calidad|larga|series|umbral|tempo/.test(norm(run.subtipo) + " " + norm(run.titulo)) || plannedRunKm >= 12 ? "key" : "easy";
+  }
+  const adjust = goalAdj < 0 ? (dayKind === "key" ? 0 : dayKind === "easy" ? Math.round(goalAdj / 2) : goalAdj) : goalAdj;
+  const adjustNote = goalAdj < 0 ? { key: "día de series o tirada: sin déficit", easy: "rodaje suave: medio déficit", rest: "déficit completo" }[dayKind] : "";
   const target = base ? base + exercise + cali + planned + adjust : null;
   // sin peso registrado se usa 70 kg para poder enseñar un objetivo orientativo
   const wEff = w || 70;
@@ -2402,7 +2415,7 @@ async function dayTarget(date) {
   const fat = wEff * 0.9;
   const carbs = target ? Math.max(0, (target - protein * 4 - fat * 9) / 4) : wEff * 5; // 5 g/kg: corredor de fondo
   const macroEstimated = !w;
-  return { profile: p, weight: w, macroEstimated, bmr, bmrSource, factor, base, exercise, cali, planned, plannedLabel, adjust, target, protein, fat, carbs, acts: actList };
+  return { profile: p, weight: w, macroEstimated, bmr, bmrSource, factor, base, exercise, cali, planned, plannedLabel, adjust, adjustNote, dayKind, target, protein, fat, carbs, acts: actList };
 }
 
 async function viewComida() {
@@ -2487,7 +2500,7 @@ async function viewComida() {
       ["Ejercicio (reloj)", `${fmtKcal(t.exercise)} kcal`],
       ["Calistenia (est.)", `${fmtKcal(t.cali)} kcal`],
       ...(t.planned ? [[`Previsto (${t.plannedLabel})`, `${fmtKcal(t.planned)} kcal`]] : []),
-      ["Ajuste objetivo", `${t.adjust > 0 ? "+" : ""}${fmtKcal(t.adjust)} kcal`],
+      [t.adjustNote ? `Ajuste (${t.adjustNote})` : "Ajuste objetivo", `${t.adjust > 0 ? "+" : ""}${fmtKcal(t.adjust)} kcal`],
       ["Objetivo", `<b>${fmtKcal(t.target)} kcal</b>`],
     ]) : `<p class="empty">Rellena tu perfil (altura, peso, edad) para calcular cuánto gastas.</p>`}
     ${t.bmr ? `<p class="note">Basal calculado con ${t.bmrSource}. El ejercicio sale del reloj; la calistenia sin reloj se estima en ${CALI_KCAL} kcal por sesión.${t.planned ? " «Previsto» es el entreno de tu plan para ese día: se cambia por el real cuando lo registras, y si mueves la sesión de día, el objetivo se recalcula." : ""}</p>` : ""}
@@ -3154,7 +3167,7 @@ function showNewFood(name = "") {
 // PERFIL (datos para calcular calorías, peso y cerrar sesión)
 // =====================================================================
 let prevView = "hoy";
-const GOALS = [["perder grasa", -400, "Perder grasa (−400 kcal)"], ["mantener", 0, "Mantener"], ["ganar músculo", 250, "Ganar músculo (+250 kcal)"]];
+const GOALS = [["perder grasa", -400, "Perder grasa (−400 kcal; menos en días de carrera)"], ["mantener", 0, "Mantener"], ["ganar músculo", 250, "Ganar músculo (+250 kcal)"]];
 const ACTIVITY = [[1.2, "Sentado casi todo el día"], [1.375, "De pie a ratos / camino algo"], [1.5, "Bastante activo (trabajo de pie)"], [1.7, "Trabajo físico"]];
 
 const closestFactor = (f) => ACTIVITY.reduce((best, [v]) => (Math.abs(v - (f || 1.375)) < Math.abs(best - (f || 1.375)) ? v : best), ACTIVITY[0][0]);
