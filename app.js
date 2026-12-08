@@ -456,7 +456,7 @@ function planSheetHtml(r) {
       ${r.missing.length ? `<p class="reco-why">Para afinarla: ${r.missing.join(" y ")}.</p>` : ""}` : ""}`;
   return `
     <div class="sheet-head"><b>${r.title}</b><button class="icon-btn" id="sh-close" aria-label="Cerrar">✕</button></div>
-    <div class="sheet-body plan-sheet">${head}${bits.join("")}${tail}</div>`;
+    <div class="sheet-body plan-sheet">${head}${bits.join("")}${r.fromClaude ? `<button class="btn outline full" id="ps-move" style="margin-top:14px">↔ Cambiar de día</button>` : ""}${tail}</div>`;
 }
 
 function openPlanSheet(r) {
@@ -466,6 +466,7 @@ function openPlanSheet(r) {
   document.body.classList.add("noscroll");
   $("#sh-close").addEventListener("click", closeSheet);
   $("#ps-start")?.addEventListener("click", () => { closeSheet(); startPlannedWorkout(r.plan); });
+  $("#ps-move")?.addEventListener("click", async () => { await openCalendar(r.today || localISO()); $("#cdd-mv-open")?.click(); });
 }
 
 // Fases hasta la carrera (días que faltan → fase, tope de tirada larga, cada cuántos días toca calidad)
@@ -883,7 +884,7 @@ async function renderCalendar(selected) {
       <div class="cal-legend"><span><i class="cd-run"></i>Carrera</span><span><i class="cd-str"></i>Fuerza</span><span><i class="cd-rest"></i>Descanso</span><span><b class="cd-done">✓</b>Hecho</span></div>
       <div id="cal-detail">${dayDetailHtml(selected, done)}</div>
     </div>`;
-  $("#sh-close").addEventListener("click", () => { closeSheet(); if (calChanged && currentView === "hoy") { calChanged = false; viewHoy(); } });
+  $("#sh-close").addEventListener("click", () => { closeSheet(); if (calChanged) { calChanged = false; VIEWS[currentView]?.(); } });
   $("#cal-prev").addEventListener("click", () => { const d = new Date(calMonth + "-15T12:00"); d.setMonth(d.getMonth() - 1); calMonth = localISO(d).slice(0, 7); renderCalendar(calMonth + "-01"); });
   $("#cal-next").addEventListener("click", () => { const d = new Date(calMonth + "-15T12:00"); d.setMonth(d.getMonth() + 1); calMonth = localISO(d).slice(0, 7); renderCalendar(calMonth + "-01"); });
   sh.querySelectorAll(".cal-day").forEach((b) => b.addEventListener("click", () => {
@@ -984,8 +985,18 @@ function bindDayDetail() {
   $("#cdd-mv-open")?.addEventListener("click", () => { $("#cdd-move").classList.add("hidden"); $("#cdd-mv-form").classList.remove("hidden"); });
   $("#cdd-mv-cancel")?.addEventListener("click", () => { $("#cdd-mv-form").classList.add("hidden"); $("#cdd-move").classList.remove("hidden"); });
   $("#cdd-mv-go")?.addEventListener("click", async (e) => {
-    const to = $("#cdd-mv-date").value;
-    if (await movePlanDay(e.currentTarget.dataset.date, to)) { calMonth = to.slice(0, 7); await renderCalendar(to); calChanged = true; }
+    const btn = e.currentTarget, from = btn.dataset.date, to = $("#cdd-mv-date").value;
+    if (!to) return toast("Elige el día nuevo");
+    if (to === from) return toast("Es el mismo día: elige otro");
+    btn.disabled = true; btn.textContent = "Moviendo…";
+    try {
+      if (await movePlanDay(from, to)) { calMonth = to.slice(0, 7); await renderCalendar(to); calChanged = true; }
+      else { btn.disabled = false; btn.textContent = "Mover"; }
+    } catch (err) {
+      console.error(err);
+      toast("No se pudo mover: " + (err?.message || err));
+      btn.disabled = false; btn.textContent = "Mover";
+    }
   });
   $("#cdd-rm")?.addEventListener("click", async (e) => {
     const d = e.currentTarget.dataset.date;
