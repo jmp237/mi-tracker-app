@@ -2580,41 +2580,62 @@ function gramsFor(food, q, unitWord) {
   return q * (food.serving_g || 100);             // "dos huevos" -> 2 raciones
 }
 
+// la comida del día se reconoce en cualquier parte de la frase ("para desayunar", "he cenado", "esta mañana"...)
+const MEAL_PATTERNS = [
+  [/\b(para |en el |de |al )?desayun\w*|\besta manana\b|\bpor la manana\b/, "desayuno"],
+  [/\b(para |en la |de |al )?almuerz\w*|\b(para |en la |de )?comida\b|\bpara comer\b|\b(a|al) mediodia\b/, "comida"],
+  [/\b(para |de |en la )?merend\w*|\b(para |de |en la )?merienda\b/, "merienda"],
+  [/\b(para |en la |de )?cen(a|ar|ado|e)\b|\besta noche\b|\bpor la noche\b/, "cena"],
+  [/\bpicote\w*|\bsnack\b|\bentre horas\b/, "snack"],
+];
+// palabras de relleno que se quitan antes de buscar el alimento
+const FILLER = /\b(hoy|luego|despues|tambien|ademas|de postre|como postre|postre|un poco de|algo de|me he comido|me he tomado|me he bebido|he comido|he tomado|he bebido|comido|tomado|bebido|me|he|eso es todo|y ya)\b/g;
+// sinónimos frecuentes -> alimento de la lista (y unidad por defecto)
+const SYNONYMS = [
+  [/\btostadas?\b/, "pan", "rebanada"], [/\bbocadillos?\b/, "pan barra", null], [/\bensaladas?\b/, "lechuga", null],
+  [/\btortilla de patatas?\b/, "tortilla patatas", null], [/(?<!tortilla )\bpatatas?\b(?! fritas)/, "patata cruda", null], [/\bzumo\b/, "zumo naranja", null], [/\bpechugas?\b(?! de)/, "pechuga pollo", null],
+  [/\bfilete de pollo\b/, "pechuga pollo plancha", null], [/\bproteina\b(?! en)/, "proteina whey", null], [/\bwhey\b/, "proteina whey", null],
+];
+// cosas sin calorías que no hace falta apuntar
+const ZERO = /^(un |una )?(cafe( solo)?|cortado|agua|te|infusion|refresco (zero|light)|coca ?cola (zero|light)|cafe americano)$/;
+
 function parseFoodText(text, mode = "meal") {
   let meal = null;
   const out = [];
-  // se parte por comas, "con", "más" y por "y" + nueva cantidad ("… y un yogur", "… y 150 de pollo"),
-  // pero no por "y medio" ("un scoop y medio") ni por los decimales ("1,5 kg")
+  // se parte por comas, puntos, "con", "más", "de postre" y por "y" (salvo "y medio" / "y cuarto"),
+  // sin romper los decimales ("1,5 kg")
   const pieces = String(text || "").replace(/\n/g, ",").replace(/(\d),(\d)/g, "$1.$2")
-    .split(/;|,|\.(?!\d)|\s+y\s+(?=(?:\d|un|una|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|doce|cien|ciento)\b)|\s+con\s+|\s+más\s+|\s+mas\s+/i);
+    .split(/;|,|\.(?!\d)|\s+y\s+(?!(?:medio|media|cuarto)\b)|\s+con\s+|\s+más\s+|\s+mas\s+|\s+de postre\s+/i);
   for (const raw of pieces) {
-    let p = norm(raw).replace(/[¿?¡!]/g, " ").trim();
+    let p = norm(raw).replace(/[¿?¡!:"«»]/g, " ").replace(/\s+/g, " ").trim();
     if (!p) continue;
-    for (const [w, k] of MEAL_WORDS) {
-      const re = new RegExp(`^(en el |de |para )?${w}( he comido| he tomado|:)?\\s*`);
-      if (re.test(p)) { meal = k; p = p.replace(re, ""); }
-    }
-    if (!p) continue;
+    for (const [re, k] of MEAL_PATTERNS) if (re.test(p)) { meal = k; p = p.replace(re, " "); }
+    p = p.replace(FILLER, " ").replace(/\b(para|en el|en la|al)\b/g, " ").replace(/\s+/g, " ").trim();
+    if (!p || ZERO.test(p)) continue;
+    let synUnit = null;
+    for (const [re, to, u] of SYNONYMS) if (re.test(p)) { p = p.replace(re, to); synUnit = synUnit || u; }
     let words = p.split(/\s+/);
     const { q, rest } = readQty(words);
     words = rest;
     let unit = null;
-    if (words[0] && (GENERIC_UNITS[words[0]] || ["g", "gr", "gramo", "gramos", "kilo", "kilos", "kg", "ml", "litro", "litros"].includes(words[0]) || (allFoods || []).some((f) => (f.units || []).some((u) => singular(norm(u.name)) === singular(words[0]))) || /^(scoop|cazo|cacito|filete|loncha|lata|yogur|tarrina|pieza|unidad|rebanada|racion|ración|bola|muslo|huevo|clara|vaso)s?$/.test(words[0]))) {
+    if (words[0] && (GENERIC_UNITS[words[0]] || ["g", "gr", "gramo", "gramos", "kilo", "kilos", "kg", "ml", "litro", "litros"].includes(words[0]) || (allFoods || []).some((f) => (f.units || []).some((u) => singular(norm(u.name)) === singular(words[0]))) || /^(scoop|cazo|cacito|filete|loncha|lata|yogur|tarrina|pieza|unidad|rebanada|racion|bola|muslo|huevo|clara|vaso)s?$/.test(words[0]))) {
       unit = words.shift();
-      if (words[0] === "y" && (words[1] === "medio" || words[1] === "media")) { words.splice(0, 2); }
+      if (words[0] === "y" && (words[1] === "medio" || words[1] === "media")) words.splice(0, 2);
     }
-    if (/\by medio\b|\by media\b/.test(p) && q != null && q % 1 === 0 && unit) { /* "un scoop y medio" */ }
+    if (!unit && synUnit) unit = synUnit;
     const tokens = foodTokens(words.join(" "));
     const unitAsFood = unit && /^(huevo|yogur|clara)s?$/.test(unit) ? foodTokens(unit) : [];
     const cands = bestFoods(tokens.length ? tokens : unitAsFood, mode);
     const half = /\by (medio|media)\b/.test(p) ? 0.5 : 0;
     const qq = q != null ? q + (half && q % 1 === 0 ? half : 0) : half ? 1.5 : null;
     const best = cands[0];
-    const ok = best && best.sc >= 0.75;
-    const food = ok ? best.f : null;
+    const food = best && best.sc >= 0.75 ? best.f : null;
     const grams = food ? Math.round(gramsFor(food, qq, unit && !/^(huevo|yogur|clara)s?$/.test(unit) ? unit : null)) : null;
-    out.push({ text: raw.trim(), meal, food, grams, cands: cands.map((c) => c.f), qty: qq, unit });
+    out.push({ text: raw.trim(), meal, food, grams, cands: cands.map((c) => c.f), qty: qq, unit, query: words.join(" ") });
   }
+  // lo dicho antes de nombrar la comida ("2 huevos… para desayunar") también va a esa comida
+  const firstMeal = out.find((x) => x.meal)?.meal;
+  for (const x of out) if (!x.meal) x.meal = firstMeal || null; else break;
   return out;
 }
 
@@ -2626,7 +2647,12 @@ function openDictation(date) {
   sh.innerHTML = `
     <div class="sheet-head"><b>Dictar lo que he comido</b><button class="icon-btn" id="sh-close" aria-label="Cerrar">✕</button></div>
     <div class="sheet-body">
-      <p class="note" style="margin-top:0">Ejemplo: <i>«desayuno dos huevos y un yogur griego, comida un scoop y medio de arroz con 150 de pollo»</i></p>
+      <div class="dict-help">
+        <b>Cómo decirlo</b>
+        <p>Di <b>qué comida</b> y <b>cada alimento con su cantidad</b>, separados por «y» o comas:</p>
+        <p class="ex">«Para desayunar dos huevos y un yogur griego. Para comer un scoop y medio de arroz con 150 gramos de pollo y una ensalada.»</p>
+        <p>Cantidades que entiende: gramos, kilos, «un vaso», «una lata», «dos rebanadas», «un filete», tus medidas (scoop…) o simplemente «dos huevos».</p>
+      </div>
       <div class="dict-mic">
         <button id="dc-mic" class="mic-btn" aria-label="Hablar">🎤</button>
         <span id="dc-hint">${SR ? "Toca y habla" : "Toca el cuadro y usa el micrófono del teclado"}</span>
@@ -2649,6 +2675,11 @@ function openDictation(date) {
     rec.onresult = (e) => { ta.value = base + [...e.results].map((r) => r[0].transcript).join(" "); };
     rec.onend = () => { listening = false; $("#dc-mic").classList.remove("on"); $("#dc-hint").textContent = "Toca y habla"; if (ta.value.trim()) interpret(); };
     rec.onerror = () => { listening = false; $("#dc-mic").classList.remove("on"); $("#dc-hint").textContent = "No he podido usar el micro: usa el del teclado"; ta.focus(); };
+    let heard = false;
+    const prevOnResult = rec.onresult;
+    rec.onresult = (e) => { heard = true; prevOnResult(e); };
+    // en la app instalada el iPhone a veces no deja usar el micro: si en 6 s no llega nada, se pasa al teclado
+    setTimeout(() => { if (listening && !heard) { try { rec.abort(); } catch {} listening = false; $("#dc-mic").classList.remove("on"); $("#dc-hint").textContent = "El micro de la app no responde: toca el cuadro y usa el 🎤 del teclado"; ta.focus(); } }, 6000);
     rec.start(); listening = true;
     $("#dc-mic").classList.add("on"); $("#dc-hint").textContent = "Escuchando… toca otra vez para terminar";
   });
@@ -2659,6 +2690,9 @@ function openDictation(date) {
     renderDictItems(date);
   };
   $("#dc-parse").addEventListener("click", interpret);
+  // si se dicta con el micrófono del teclado, se interpreta solo al terminar de hablar
+  let typing;
+  ta.addEventListener("input", () => { clearTimeout(typing); if (ta.value.trim().length > 3) typing = setTimeout(interpret, 1500); });
 }
 
 function renderDictItems(date) {
@@ -2669,7 +2703,8 @@ function renderDictItems(date) {
     <div class="dict-list">${dictItems.map((x, i) => `
       <div class="dict-row ${x.food ? "" : "miss"}">
         <div class="dr-top"><em>«${esc(x.text)}»</em><button class="x" data-rm="${i}" aria-label="Quitar">✕</button></div>
-        <select data-food="${i}">${x.food ? "" : `<option value="">❓ Elige el alimento</option>`}${(x.cands.length ? x.cands : []).map((f) => `<option value="${f.id}" ${x.food?.id === f.id ? "selected" : ""}>${f.is_mine ? "★ " : ""}${esc(f.name)}${f.brand ? ` · ${esc(f.brand)}` : ""}</option>`).join("")}</select>
+        ${x.food ? "" : `<input class="dr-search" data-s="${i}" placeholder="Buscar alimento… (${esc(x.query || x.text)})" value="">`}
+        <select data-food="${i}">${x.food ? "" : `<option value="">${x.cands.length ? "❓ Elige el alimento" : "❓ Busca arriba el alimento"}</option>`}${(x.cands.length ? x.cands : []).map((f) => `<option value="${f.id}" ${x.food?.id === f.id ? "selected" : ""}>${f.is_mine ? "★ " : ""}${esc(f.name)}${f.brand ? ` · ${esc(f.brand)}` : ""}</option>`).join("")}</select>
         <div class="dr-bot">
           <label><input type="number" inputmode="decimal" data-g="${i}" value="${x.grams ?? ""}" placeholder="g"> g</label>
           <select data-meal="${i}">${MEAL_TYPES.map(([k, l]) => `<option value="${k}" ${x.meal === k ? "selected" : ""}>${l}</option>`).join("")}</select>
@@ -2679,6 +2714,13 @@ function renderDictItems(date) {
     <div class="portion-sum"><b>${fmtKcal(tot.kcal)} kcal</b> · ${num(tot.p, 0)} g prot. · ${num(tot.c, 0)} g carb. · ${num(tot.f, 0)} g grasa</div>
     <button class="btn primary full" id="dc-save" style="margin-top:12px">Guardar ${dictItems.filter((x) => x.food && x.grams).length} alimentos</button>
     ${dictItems.some((x) => !x.food) ? `<p class="note">Los que tienen ❓ no se guardarán hasta que elijas el alimento. Si no aparece, añádelo antes desde «+ Añadir».</p>` : ""}`;
+  box.querySelectorAll(".dr-search").forEach((inp) => inp.addEventListener("input", () => {
+    const x = dictItems[+inp.dataset.s];
+    const q = foodTokens(inp.value);
+    x.cands = q.length ? (allFoods || []).filter((f2) => q.every((t) => f2._tok.some((ft) => ft.startsWith(t) || t.startsWith(ft)))).sort((a, b) => (b.is_mine ? 1 : 0) - (a.is_mine ? 1 : 0) || b._freq - a._freq).slice(0, 8) : [];
+    const sel = box.querySelector(`[data-food="${inp.dataset.s}"]`);
+    sel.innerHTML = `<option value="">${x.cands.length ? `❓ Elige (${x.cands.length})` : "Sin resultados"}</option>` + x.cands.map((f2) => `<option value="${f2.id}">${f2.is_mine ? "★ " : ""}${esc(f2.name)}${f2.brand ? ` · ${esc(f2.brand)}` : ""}</option>`).join("");
+  }));
   box.querySelectorAll("[data-rm]").forEach((b) => b.addEventListener("click", () => { dictItems.splice(+b.dataset.rm, 1); renderDictItems(date); }));
   box.querySelectorAll("[data-food]").forEach((s) => s.addEventListener("change", () => {
     const x = dictItems[+s.dataset.food];

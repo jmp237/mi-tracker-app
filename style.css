@@ -696,3 +696,8 @@ body.noscroll { overflow: hidden; }
 .wp-bar span { display: block; height: 100%; background: var(--up); }
 .cdd-sub { margin-top: 10px; padding-top: 8px; border-top: 1px solid #1f1f22; }
 .cdd-sub > b { font-size: 14px; }
+.dict-help { background: var(--field); border-radius: 14px; padding: 10px 12px; font-size: 13px; line-height: 1.4; color: #d1d1d6; }
+.dict-help > b { font-size: 13px; color: var(--text); }
+.dict-help p { margin-top: 4px; }
+.dict-help .ex { color: var(--up); font-style: italic; }
+.dr-search { margin: 0; padding: 8px 10px; font-size: 14px; }
