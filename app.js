@@ -2374,7 +2374,8 @@ async function dayTarget(date) {
   const factor = p.activity_factor || 1.4;
   const base = bmr ? bmr * factor : null;
   const actList = acts.data || [];
-  const exercise = actList.reduce((s, a) => s + Math.max(0, (a.calories || 0) - (bmr ? (bmr * (a.duration_s || 0)) / 86400 : 0)), 0);
+  // se resta lo que habrías gastado igualmente en ese rato (basal × actividad diaria), que ya está en la base
+  const exercise = actList.reduce((s, a) => s + Math.max(0, (a.calories || 0) - (bmr ? (bmr * (p.activity_factor || 1.4) * (a.duration_s || 0)) / 86400 : 0)), 0);
   const cali = (wos.data || []).filter((x) => !x.garmin_activity_id).length * CALI_KCAL;
   // entreno PLANIFICADO para ese día (plan de Claude): cuenta mientras no haya entreno real registrado.
   // Si mueves la sesión a otro día, el objetivo de los dos días se recalcula solo.
@@ -2387,7 +2388,7 @@ async function dayTarget(date) {
     for (const x of ses) if (norm(x.tipo) === "carrera") {
       const km = plannedKm({ data: x, garmin: x === prow.data ? prow.garmin : null });
       plannedRunKm += km;
-      plannedRun += km * (w || 70) * 0.9;                  // ≈ 0,9 kcal por kg y km (neto, sin el basal)
+      plannedRun += km * (w || 70) * 0.8;                  // ≈ 0,8 kcal por kg y km neto (medido en tus carreras: 71–75 kcal/km a 92 kg)
     }
   }
   if (!strReal && ses.some((x) => norm(x.tipo) === "fuerza" || (norm(x.tipo) === "carrera" && strengthSessionFor(x) && strengthSessionFor(x) !== x))) plannedStr = CALI_KCAL;
