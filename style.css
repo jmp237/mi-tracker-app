@@ -87,7 +87,7 @@ input[type="checkbox"] { width: 22px; height: 22px; -webkit-appearance: checkbox
 
 .tabbar {
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 5;
-  display: grid; grid-template-columns: repeat(4, 1fr);
+  display: grid; grid-template-columns: repeat(5, 1fr);
   padding: 8px 8px calc(var(--safe-bottom) + 8px);
   background: rgba(0, 0, 0, .92); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
   border-top: 1px solid var(--divider);
@@ -703,3 +703,36 @@ body.noscroll { overflow: hidden; }
 .dr-search { margin: 0; padding: 8px 10px; font-size: 14px; }
 .co-expl { font-size: 13px; line-height: 1.45; color: #d1d1d6; margin-top: 6px; }
 #co-ex .chip { white-space: nowrap; }
+
+/* ---------- Entrenador (chat) ---------- */
+.cc-list { display: flex; flex-direction: column; gap: 10px; padding: 6px 0 12px; }
+.cc-empty { text-align: center; color: var(--muted); padding: 40px 10px 10px; }
+.cc-empty b { display: block; color: var(--text); font-size: 20px; margin: 6px 0 6px; }
+.cc-empty p { font-size: 14px; line-height: 1.45; margin: 0; }
+.cc-hi { font-size: 34px; }
+.cc-msg { display: flex; }
+.cc-msg.me { justify-content: flex-end; }
+.cc-b { max-width: 86%; padding: 10px 14px; border-radius: 18px; font-size: 15px; line-height: 1.4; background: var(--field-2); white-space: normal; overflow-wrap: anywhere; }
+.cc-msg.me .cc-b { background: var(--up); color: #000; border-bottom-right-radius: 6px; }
+.cc-msg.bot .cc-b { border-bottom-left-radius: 6px; }
+.cc-b.err { color: #ff8a80; }
+.cc-ch { margin-top: 10px; border-top: 1px solid var(--divider); padding-top: 8px; }
+.cc-ch-h { font-size: 12px; font-weight: 700; color: var(--up); margin-bottom: 4px; }
+.cc-row { display: grid; grid-template-columns: 74px 1fr; column-gap: 8px; padding: 4px 0; font-size: 13px; }
+.cc-row span { color: var(--muted); grid-row: span 2; }
+.cc-row em { font-style: normal; color: var(--muted); font-size: 12px; }
+.cc-row.off b { text-decoration: line-through; color: var(--muted); }
+.cc-act { display: flex; gap: 8px; margin-top: 8px; }
+.cc-act .btn:not(.link) { padding: 9px 16px; font-size: 14px; }
+.cc-typing { display: flex; gap: 4px; padding: 14px 16px; }
+.cc-typing i { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); animation: ccdot 1s infinite; }
+.cc-typing i:nth-child(2) { animation-delay: .15s; } .cc-typing i:nth-child(3) { animation-delay: .3s; }
+@keyframes ccdot { 0%, 60%, 100% { opacity: .3; transform: translateY(0); } 30% { opacity: 1; transform: translateY(-3px); } }
+.cc-bar { position: fixed; left: 0; right: 0; bottom: var(--cc-tb, 70px); margin: 0 auto; max-width: 600px; background: var(--bg); padding: 6px 20px 6px; z-index: 4; }
+.cc-bar .chips { margin-left: -20px; margin-right: -20px; }
+.cc-ex { margin-bottom: 6px; }
+.cc-in { display: flex; align-items: flex-end; gap: 8px; background: var(--field-2); border-radius: 22px; padding: 6px 6px 6px 14px; }
+.cc-in textarea { flex: 1; background: none; border: 0; color: var(--text); font: inherit; font-size: 16px; resize: none; min-height: 24px; max-height: 140px; padding: 6px 0; outline: none; margin: 0; overflow-y: hidden; }
+.cc-send { width: 34px; height: 34px; flex: none; border-radius: 50%; border: 0; background: var(--up); color: #000; font-size: 18px; font-weight: 800; cursor: pointer; }
+.cc-send:disabled { opacity: .4; }
+.cc-new { display: block; margin: 4px auto 0; font-size: 13px; }

@@ -12,7 +12,7 @@
   <link rel="apple-touch-icon" href="icons/icon-180.png?v=2">
   <link rel="icon" href="icons/icon-192.png?v=2">
   <link rel="manifest" href="manifest.webmanifest">
-  <link rel="stylesheet" href="style.css?v=56">
+  <link rel="stylesheet" href="style.css?v=57">
 </head>
 <body>
   <svg width="0" height="0" style="position:absolute">
@@ -28,6 +28,7 @@
     <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></symbol>
     <symbol id="i-food" viewBox="0 0 24 24"><path d="M7 3v8M4.5 3v5a2.5 2.5 0 0 0 5 0V3M7 11v10M17 21V3c-2.2 0-3.5 2.5-3.5 6s1.3 4 3.5 4"/></symbol>
     <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.2-4 4.3-6 8-6s6.8 2 8 6"/></symbol>
+    <symbol id="i-chat" viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z"/><path d="M8.5 10.5h.01M12 10.5h.01M15.5 10.5h.01"/></symbol>
     <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></symbol>
   </svg>
 
@@ -58,6 +59,7 @@
       <div id="view-comida" class="view hidden"></div>
       <div id="view-progreso" class="view hidden"></div>
       <div id="view-perfil" class="view hidden"></div>
+      <div id="view-coach" class="view hidden"></div>
     </main>
 
     <nav class="tabbar">
@@ -65,11 +67,12 @@
       <button data-view="progreso"><svg class="i"><use href="#i-dumbbell"/></svg>Calistenia</button>
       <button data-view="carreras"><svg class="i"><use href="#i-run"/></svg>Carreras</button>
       <button data-view="comida"><svg class="i"><use href="#i-food"/></svg>Comida</button>
+      <button data-view="coach"><svg class="i"><use href="#i-chat"/></svg>Entrenador</button>
     </nav>
   </section>
 
   <div id="sheet" class="sheet hidden"></div>
   <div id="toast" class="toast hidden"></div>
-  <script type="module" src="app.js?v=56"></script>
+  <script type="module" src="app.js?v=57"></script>
 </body>
 </html>

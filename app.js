@@ -171,7 +171,7 @@ db.auth.onAuthStateChange((event, session) => {
 // =====================================================================
 // Navegación
 // =====================================================================
-const TITLES = { hoy: "Hoy", entrenar: "Nuevo entreno", carreras: "Carreras", comida: "Comida", progreso: "Calistenia", perfil: "Perfil" };
+const TITLES = { hoy: "Hoy", entrenar: "Nuevo entreno", carreras: "Carreras", comida: "Comida", progreso: "Calistenia", perfil: "Perfil", coach: "Entrenador" };
 let currentView = "hoy";
 
 document.querySelectorAll(".tabbar button").forEach((b) => b.addEventListener("click", () => openView(b.dataset.view)));
@@ -3667,9 +3667,14 @@ function planSummaryLines(fromDate) {
 }
 
 // =====================================================================
-// ENTRENADOR IA: pedir cambios al plan desde la app (Gemini vía la Edge Function "coach")
+// ENTRENADOR IA (chat): hablas con el entrenador y, si le pides cambios,
+// los aplica al plan al momento (con botón para deshacer). Gemini vía la Edge Function "coach".
 // =====================================================================
-let coachResult = null;   // { expl, sessions, notes }
+const COACH_KEY = "coach_chat_v1";
+const COACH_MAX_AUTO_REMOVE = 3;   // si quiere quitar más días que esto, pide confirmación
+let coachMsgs = (() => { try { return JSON.parse(localStorage.getItem(COACH_KEY)) || []; } catch { return []; } })();
+let coachBusy = false;
+const coachSave = () => { coachMsgs = coachMsgs.slice(-40); try { localStorage.setItem(COACH_KEY, JSON.stringify(coachMsgs)); } catch {} };
 
 function sessionsLabel(list) {
   const ICON = { carrera: "🏃", fuerza: "💪", descanso: "😴" };
@@ -3687,35 +3692,87 @@ function planDiff(newSessions, from) {
   return dates.map((d) => ({ date: d, old: oldBy[d], neu: newBy[d], same: sig(oldBy[d]) === sig(newBy[d]) }));
 }
 
+// abrir el chat (desde el calendario o el perfil), opcionalmente con un texto ya escrito
 function openCoach(initial = "") {
-  coachResult = null;
-  const sh = $("#sheet");
-  sh.innerHTML = `
-    <div class="sheet-head"><b>✨ Pedir cambios al plan</b><button class="icon-btn" id="sh-close" aria-label="Cerrar">✕</button></div>
-    <div class="sheet-body">
-      <p class="note" style="margin-top:0">Dile al entrenador qué quieres cambiar. Conoce tus datos, tu plan y tu objetivo de la maratón. Antes de guardar verás los cambios.</p>
-      <div class="chips" id="co-ex">${["Esta semana estoy cansado, bájame la carga", "Mueve la tirada larga al domingo", "El jueves no puedo entrenar", "Añade una sesión de pierna esta semana", "Prepárame las 2 próximas semanas"].map((t) => `<button class="chip" data-t="${esc(t)}">${esc(t)}</button>`).join("")}</div>
-      <textarea id="co-text" placeholder="Escribe o dicta con el micrófono del teclado…" style="margin-top:10px;min-height:90px">${esc(initial)}</textarea>
-      <button class="btn primary full" id="co-go" style="margin-top:10px">Pedir cambios</button>
-      <div id="co-out"></div>
-    </div>`;
-  sh.classList.remove("hidden");
-  document.body.classList.add("noscroll");
-  $("#sh-close").addEventListener("click", closeSheet);
-  $("#co-ex").addEventListener("click", (e) => { const b = e.target.closest("[data-t]"); if (b) { $("#co-text").value = b.dataset.t; $("#co-text").focus(); } });
-  $("#co-go").addEventListener("click", askCoach);
+  closeSheet();
+  openView("coach").then(() => { if (initial) { $("#cc-text").value = initial; $("#cc-text").focus(); } });
 }
 
-async function askCoach() {
-  const peticion = $("#co-text").value.trim();
-  if (!peticion) return toast("Escribe qué quieres cambiar");
-  const out = $("#co-out"), btn = $("#co-go");
-  btn.disabled = true; btn.textContent = "Pensando…";
-  out.innerHTML = `<p class="note">El entrenador está revisando tu plan (unos 10–30 s)…</p>`;
+const COACH_EXAMPLES = ["¿Qué me toca esta semana?", "Esta semana estoy cansado, bájame la carga", "El jueves no puedo entrenar", "Mueve la tirada larga al domingo", "Añade una sesión de pierna esta semana"];
+
+function coachBubble(m, i) {
+  if (m.role === "user") return `<div class="cc-msg me"><div class="cc-b">${esc(m.text)}</div></div>`;
+  const ch = m.changes || [];
+  return `<div class="cc-msg bot"><div class="cc-b${m.error ? " err" : ""}">
+    ${esc(m.text).replace(/\n/g, "<br>")}
+    ${ch.length ? `<div class="cc-ch">
+      <div class="cc-ch-h">${m.state === "pending" ? "Cambios propuestos" : m.state === "undone" ? "Cambios deshechos" : "✓ Plan actualizado"} · ${ch.length} ${ch.length === 1 ? "día" : "días"}</div>
+      ${ch.map((d) => `<div class="cc-row${m.state === "undone" ? " off" : ""}"><span>${niceDate(d.date)}</span><b>${esc(d.neu || "— se quita")}</b>${d.old ? `<em>antes: ${esc(d.old)}</em>` : `<em>nuevo</em>`}</div>`).join("")}
+      ${m.state === "pending" ? `<div class="cc-act"><button class="btn primary" data-apply="${i}">Aplicar</button><button class="btn outline" data-discard="${i}">Descartar</button></div>`
+        : m.state === "applied" ? `<div class="cc-act"><button class="btn link muted" data-undo="${i}">↩ Deshacer</button></div>` : ""}
+    </div>` : ""}
+  </div></div>`;
+}
+
+async function viewCoach() {
+  const v = $("#view-coach");
+  v.innerHTML = `
+    <div class="cc-list" id="cc-list">
+      ${coachMsgs.length ? "" : `<div class="cc-empty">
+        <div class="cc-hi">✨</div>
+        <b>Tu entrenador</b>
+        <p>Pregúntale lo que quieras o pídele cambios: conoce tus carreras, tu fuerza, tu plan y tu maratón. Si le pides cambiar algo, lo cambia en tu plan (y en el reloj con la siguiente sincronización).</p>
+      </div>`}
+      ${coachMsgs.map(coachBubble).join("")}
+      ${coachBusy ? `<div class="cc-msg bot"><div class="cc-b cc-typing"><i></i><i></i><i></i></div></div>` : ""}
+    </div>
+    <div class="cc-bar">
+      ${coachMsgs.length ? "" : `<div class="chips cc-ex" id="cc-ex">${COACH_EXAMPLES.map((t) => `<button class="chip" data-t="${esc(t)}">${esc(t)}</button>`).join("")}</div>`}
+      <div class="cc-in">
+        <textarea id="cc-text" rows="1" placeholder="Escribe un mensaje…"></textarea>
+        <button class="cc-send" id="cc-send" aria-label="Enviar" ${coachBusy ? "disabled" : ""}>↑</button>
+      </div>
+      ${coachMsgs.length ? `<button class="btn link muted cc-new" id="cc-new">Nueva conversación</button>` : ""}
+    </div>
+    <div id="cc-space"></div>`;
+  // la barra de escribir va fija encima de las pestañas; se deja hueco para que no tape el último mensaje
+  const fit = () => {
+    const tb = document.querySelector(".tabbar")?.getBoundingClientRect().height || 0;
+    v.style.setProperty("--cc-tb", tb + "px");
+    $("#cc-space").style.height = ($(".cc-bar")?.getBoundingClientRect().height || 0) + 8 + "px";
+  };
+  const ta = $("#cc-text");
+  const grow = () => { ta.style.height = "auto"; ta.style.height = Math.min(ta.scrollHeight, 140) + "px"; ta.style.overflowY = ta.scrollHeight > 140 ? "auto" : "hidden"; fit(); };
+  ta.addEventListener("input", grow);
+  ta.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !("ontouchstart" in window)) { e.preventDefault(); coachSend(); } });
+  $("#cc-send").addEventListener("click", coachSend);
+  $("#cc-ex")?.addEventListener("click", (e) => { const b = e.target.closest("[data-t]"); if (b) { ta.value = b.dataset.t; coachSend(); } });
+  $("#cc-new")?.addEventListener("click", () => { if (coachBusy) return; coachMsgs = []; coachSave(); viewCoach(); });
+  $("#cc-list").addEventListener("click", (e) => {
+    const a = e.target.closest("[data-apply]"), d = e.target.closest("[data-discard]"), u = e.target.closest("[data-undo]");
+    if (a) coachApply(+a.dataset.apply);
+    if (d) { coachMsgs[+d.dataset.discard].state = "discarded"; coachMsgs[+d.dataset.discard].changes = []; coachSave(); viewCoach(); }
+    if (u) coachUndo(+u.dataset.undo);
+  });
+  fit();
+  window.scrollTo(0, document.body.scrollHeight);
+}
+
+async function coachSend() {
+  const ta = $("#cc-text");
+  const text = ta?.value.trim();
+  if (!text || coachBusy) return;
+  coachMsgs.push({ role: "user", text });
+  coachBusy = true; coachSave(); viewCoach();
   try {
     const today = localISO();
     await loadPlan();
-    const contexto = (await buildExport(28)).replace(/\n## Mi pregunta[\s\S]*$/, "") + `\n\n## Plan actual completo desde hoy (JSON)\n${planToText(today)}`;
+    const hist = coachMsgs.slice(-11, -1).map((m) => `${m.role === "user" ? "Yo" : "Entrenador"}: ${m.text}`).join("\n");
+    const contexto = (await buildExport(28)).replace(/\n## Mi pregunta[\s\S]*$/, "")
+      + `\n\n## Plan actual completo desde hoy (JSON)\n${planToText(today)}`
+      + (hist ? `\n\n## Conversación hasta ahora (chat con el entrenador)\n${hist}` : "");
+    const peticion = `${text}\n\n(Estamos en un chat. Contesta en "explicacion" como en una conversación, de tú, claro y breve. `
+      + `Si solo te pregunto algo o no hace falta cambiar nada, devuelve en "sesiones" el plan exactamente igual que está.)`;
     const { data, error } = await db.functions.invoke("coach", { body: { peticion, contexto, hoy: today } });
     if (error) {
       let msg = error.message;
@@ -3726,57 +3783,61 @@ async function askCoach() {
     let expl = "";
     try { expl = JSON.parse(data.texto).explicacion || ""; } catch {}
     const parsed = parsePlanDetailed(data.texto);
-    if (parsed.error || !parsed.sessions.length) throw new Error("La respuesta no traía un plan válido. Prueba a pedirlo de otra forma.");
-    const sessions = parsed.sessions.filter((s) => s.fecha >= today);
-    coachResult = { expl, sessions, notes: parsed.notes, model: data.modelo };
-    renderCoachResult();
+    const sessions = parsed.error ? [] : parsed.sessions.filter((s) => s.fecha >= today);
+    const diff = sessions.length ? planDiff(sessions, today).filter((d) => !d.same) : [];
+    const msg = { role: "coach", text: expl || (diff.length ? "Te he ajustado el plan." : "No he entendido bien, ¿me lo dices de otra forma?"), changes: [] };
+    if (diff.length) {
+      msg.changes = diff.map((d) => ({ date: d.date, neu: d.neu ? sessionsLabel(d.neu) : "", old: d.old ? sessionsLabel(d.old) : "" }));
+      msg.proposal = sessions;
+      const removed = diff.filter((d) => !d.neu).length;
+      msg.state = removed > COACH_MAX_AUTO_REMOVE ? "pending" : "applying";
+      if (msg.state === "pending") msg.text += `\n\nOjo: esto quita ${removed} días del plan, así que espero a que lo confirmes.`;
+    }
+    coachMsgs.push(msg);
+    coachBusy = false; coachSave();
+    if (msg.state === "applying") await coachApply(coachMsgs.length - 1);
+    else viewCoach();
   } catch (e) {
-    out.innerHTML = `<div class="imp-box err"><b>No se pudo</b><p>${esc(e.message || String(e))}</p></div>`;
-  } finally {
-    btn.disabled = false; btn.textContent = "Pedir cambios";
+    coachMsgs.push({ role: "coach", text: "No he podido responder: " + (e.message || String(e)), error: true });
+    coachBusy = false; coachSave(); viewCoach();
   }
 }
 
-function renderCoachResult() {
-  const r = coachResult, today = localISO();
-  const diff = planDiff(r.sessions, today);
-  const changed = diff.filter((d) => !d.same);
-  $("#co-out").innerHTML = `
-    <div class="imp-box" style="margin-top:12px">
-      <b>Propuesta del entrenador</b>
-      ${r.expl ? `<p class="co-expl">${esc(r.expl)}</p>` : ""}
-      <div class="imp-list">${changed.length ? changed.map((d) => `
-        <div><span>${niceDate(d.date)}</span><b>${d.neu ? esc(sessionsLabel(d.neu)) : "— (se quita)"}</b><em>${d.old ? `antes: ${esc(sessionsLabel(d.old))}` : "nuevo"}</em></div>`).join("")
-        : `<p class="note">No cambia nada del plan.</p>`}</div>
-      <p class="note">${changed.length} ${changed.length === 1 ? "día cambia" : "días cambian"} · ${diff.length - changed.length} se quedan igual.</p>
-      ${changed.length ? `<div class="grid-2" style="margin-top:10px">
-        <button class="btn primary full" id="co-save">Guardar cambios</button>
-        <button class="btn outline full" id="co-again">Pedir otra cosa</button>
-      </div>` : ""}
-    </div>`;
-  $("#co-save")?.addEventListener("click", saveCoachPlan);
-  $("#co-again")?.addEventListener("click", () => { $("#co-text").value = ""; $("#co-text").focus(); $("#co-out").innerHTML = ""; });
-}
+const planRowFor = (x) => ({ date: x.fecha, tipo: x.tipo, titulo: x.titulo || null, data: x, garmin: garminSteps(x), deleted: false, garmin_status: garminSteps(x) ? "pendiente" : null });
 
-async function saveCoachPlan() {
-  const r = coachResult, today = localISO();
-  const btn = $("#co-save"); btn.disabled = true; btn.textContent = "Guardando…";
+// aplica la propuesta guardando cómo estaba antes, para poder deshacer
+async function coachApply(i) {
+  const m = coachMsgs[i], today = localISO();
   try {
-    const rows = r.sessions.map((x) => ({ date: x.fecha, tipo: x.tipo, titulo: x.titulo || null, data: x, garmin: garminSteps(x), deleted: false, garmin_status: garminSteps(x) ? "pendiente" : null }));
-    const { error } = await db.from("planned_sessions").upsert(rows, { onConflict: "date" });
-    check(error);
-    // los días que ya no están en la propuesta se quitan (y el robot los quita del reloj)
-    const keep = new Set(r.sessions.map((x) => x.fecha));
-    const gone = planRows.filter((p) => p.date >= today && !keep.has(p.date)).map((p) => p.date);
-    if (gone.length) { const { error: e2 } = await db.from("planned_sessions").update({ deleted: true }).in("date", gone); check(e2); }
     await loadPlan();
-    closeSheet();
-    toast("Plan actualizado ✓");
-    VIEWS[currentView]?.();
+    const touched = m.changes.map((c) => c.date);
+    m.before = planRows.filter((r) => touched.includes(r.date)).map((r) => ({ ...r.data, fecha: r.date }));
+    const byDate = {}; for (const s of m.proposal) byDate[s.fecha] = s;
+    const ups = touched.filter((d) => byDate[d]).map((d) => planRowFor(byDate[d]));
+    const gone = touched.filter((d) => !byDate[d] && d >= today);
+    if (ups.length) check((await db.from("planned_sessions").upsert(ups, { onConflict: "date" })).error);
+    if (gone.length) check((await db.from("planned_sessions").update({ deleted: true }).in("date", gone)).error);
+    m.state = "applied"; delete m.proposal;
+    await loadPlan();
   } catch (e) {
-    toast("No se pudo guardar: " + (e.message || e));
-    btn.disabled = false; btn.textContent = "Guardar cambios";
+    m.state = "pending";
+    m.text += "\n\nNo he podido guardarlo: " + (e.message || e);
   }
+  coachSave();
+  if (currentView === "coach") viewCoach();
+}
+
+async function coachUndo(i) {
+  const m = coachMsgs[i];
+  try {
+    const before = m.before || [];
+    const had = new Set(before.map((s) => s.fecha));
+    const toDelete = m.changes.map((c) => c.date).filter((d) => !had.has(d));
+    if (before.length) check((await db.from("planned_sessions").upsert(before.map(planRowFor), { onConflict: "date" })).error);
+    if (toDelete.length) check((await db.from("planned_sessions").update({ deleted: true }).in("date", toDelete)).error);
+    m.state = "undone"; await loadPlan(); coachSave(); viewCoach();
+    toast("Cambios deshechos");
+  } catch (e) { toast("No se pudo deshacer: " + (e.message || e)); }
 }
 
 function bindImport() {
@@ -3991,6 +4052,6 @@ function bindExport() {
   });
 }
 
-const VIEWS = { hoy: viewHoy, entrenar: viewEntrenar, carreras: viewCarreras, comida: viewComida, progreso: viewProgreso, perfil: viewPerfil };
+const VIEWS = { hoy: viewHoy, entrenar: viewEntrenar, carreras: viewCarreras, comida: viewComida, progreso: viewProgreso, perfil: viewPerfil, coach: viewCoach };
 
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
