@@ -3669,28 +3669,40 @@ function planSummaryLines(fromDate) {
 // =====================================================================
 // ENTRENADOR IA (chat): hablas con el entrenador y, si le pides cambios,
 // los aplica al plan al momento (con botón para deshacer). Gemini vía la Edge Function "coach".
+// Las conversaciones se guardan en el móvil y se borran solas a los 7 días.
 // =====================================================================
-const COACH_KEY = "coach_chat_v1";
+const COACH_STORE = "coach_convs_v1";
+const COACH_TTL = 7 * 24 * 3600 * 1000;
+const COACH_TIMEOUT = 120 * 1000;
 const COACH_MAX_AUTO_REMOVE = 3;   // si quiere quitar más días que esto, pide confirmación
-let coachMsgs = (() => { try { return JSON.parse(localStorage.getItem(COACH_KEY)) || []; } catch { return []; } })();
-let coachBusy = false;
-const coachSave = () => { coachMsgs = coachMsgs.slice(-40); try { localStorage.setItem(COACH_KEY, JSON.stringify(coachMsgs)); } catch {} };
+let coachConvs = [];               // [{ id, created, updated, msgs: [...] }]
+let coachCur = null;               // id de la conversación abierta
+let coachBusy = null;              // { convId, ctrl } mientras espera respuesta
+
+function coachLoad() {
+  try { coachConvs = JSON.parse(localStorage.getItem(COACH_STORE)) || []; } catch { coachConvs = []; }
+  // conversación de la versión anterior del chat
+  try {
+    const old = JSON.parse(localStorage.getItem("coach_chat_v1"));
+    if (Array.isArray(old) && old.length) coachConvs.push({ id: "c" + Date.now(), created: Date.now(), updated: Date.now(), msgs: old });
+    localStorage.removeItem("coach_chat_v1");
+  } catch {}
+  const now = Date.now();
+  coachConvs = coachConvs.filter((c) => c.msgs?.length && now - (c.updated || 0) < COACH_TTL);   // borrar las de hace más de 7 días
+  coachConvs.sort((a, b) => b.updated - a.updated);
+  if (!coachConvs.some((c) => c.id === coachCur)) coachCur = coachConvs[0]?.id || null;
+  coachSave();
+}
+const coachSave = () => { try { localStorage.setItem(COACH_STORE, JSON.stringify(coachConvs)); } catch {} };
+const coachConv = () => coachConvs.find((c) => c.id === coachCur) || null;
+const coachMsgs = () => coachConv()?.msgs || [];
+const coachTitle = (c) => (c.msgs.find((m) => m.role === "user")?.text || "Conversación").slice(0, 60);
 
 function sessionsLabel(list) {
   const ICON = { carrera: "🏃", fuerza: "💪", descanso: "😴" };
   return list.map((s) => `${ICON[norm(s.tipo)] || "•"} ${s.titulo || s.tipo}`).join(" + ");
 }
-
-// qué cambia entre el plan actual (desde hoy) y el propuesto
-function planDiff(newSessions, from) {
-  const oldBy = {};
-  for (const r of planRows.filter((r) => r.date >= from)) oldBy[r.date] = [r.data, ...((r.data?.extra) || [])].filter(Boolean);
-  const newBy = {};
-  for (const s of newSessions) (newBy[s.fecha] ??= []).push(s, ...(s.extra || []));
-  const dates = [...new Set([...Object.keys(oldBy), ...Object.keys(newBy)])].sort();
-  const sig = (l) => JSON.stringify((l || []).map((s) => [norm(s.tipo), s.titulo, s.detalle, s.pasos, s.ejercicios]));
-  return dates.map((d) => ({ date: d, old: oldBy[d], neu: newBy[d], same: sig(oldBy[d]) === sig(newBy[d]) }));
-}
+const sessionsSig = (l) => JSON.stringify((l || []).map((s) => [norm(s.tipo), s.titulo, s.detalle, s.pasos, s.ejercicios]));
 
 // abrir el chat (desde el calendario o el perfil), opcionalmente con un texto ya escrito
 function openCoach(initial = "") {
@@ -3715,24 +3727,33 @@ function coachBubble(m, i) {
 }
 
 async function viewCoach() {
+  if (!coachConvs.length && !coachCur) coachLoad();
   const v = $("#view-coach");
+  const msgs = coachMsgs();
+  const busyHere = coachBusy && coachBusy.convId === coachCur;
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   v.innerHTML = `
+    <div class="cc-top">
+      <button class="btn link muted" id="cc-hist">🕘 Historial${coachConvs.length > 1 ? ` (${coachConvs.length})` : ""}</button>
+      ${msgs.length ? `<button class="btn link" id="cc-new">＋ Nueva</button>` : ""}
+    </div>
     <div class="cc-list" id="cc-list">
-      ${coachMsgs.length ? "" : `<div class="cc-empty">
+      ${msgs.length ? "" : `<div class="cc-empty">
         <div class="cc-hi">✨</div>
         <b>Tu entrenador</b>
         <p>Pregúntale lo que quieras o pídele cambios: conoce tus carreras, tu fuerza, tu plan y tu maratón. Si le pides cambiar algo, lo cambia en tu plan (y en el reloj con la siguiente sincronización).</p>
       </div>`}
-      ${coachMsgs.map(coachBubble).join("")}
-      ${coachBusy ? `<div class="cc-msg bot"><div class="cc-b cc-typing"><i></i><i></i><i></i></div></div>` : ""}
+      ${msgs.map(coachBubble).join("")}
+      ${busyHere ? `<div class="cc-msg bot"><div class="cc-b cc-typing"><i></i><i></i><i></i></div></div>` : ""}
     </div>
     <div class="cc-bar">
-      ${coachMsgs.length ? "" : `<div class="chips cc-ex" id="cc-ex">${COACH_EXAMPLES.map((t) => `<button class="chip" data-t="${esc(t)}">${esc(t)}</button>`).join("")}</div>`}
+      ${msgs.length ? "" : `<div class="chips cc-ex" id="cc-ex">${COACH_EXAMPLES.map((t) => `<button class="chip" data-t="${esc(t)}">${esc(t)}</button>`).join("")}</div>`}
+      <p class="cc-hint" id="cc-hint"></p>
       <div class="cc-in">
+        <button class="cc-mic" id="cc-mic" aria-label="Dictar">🎤</button>
         <textarea id="cc-text" rows="1" placeholder="Escribe un mensaje…"></textarea>
-        <button class="cc-send" id="cc-send" aria-label="Enviar" ${coachBusy ? "disabled" : ""}>↑</button>
+        ${busyHere ? `<button class="cc-send stop" id="cc-stop" aria-label="Parar">■</button>` : `<button class="cc-send" id="cc-send" aria-label="Enviar" ${coachBusy ? "disabled" : ""}>↑</button>`}
       </div>
-      ${coachMsgs.length ? `<button class="btn link muted cc-new" id="cc-new">Nueva conversación</button>` : ""}
     </div>
     <div id="cc-space"></div>`;
   // la barra de escribir va fija encima de las pestañas; se deja hueco para que no tape el último mensaje
@@ -3741,78 +3762,148 @@ async function viewCoach() {
     v.style.setProperty("--cc-tb", tb + "px");
     $("#cc-space").style.height = ($(".cc-bar")?.getBoundingClientRect().height || 0) + 8 + "px";
   };
-  const ta = $("#cc-text");
+  const ta = $("#cc-text"), hint = $("#cc-hint");
   const grow = () => { ta.style.height = "auto"; ta.style.height = Math.min(ta.scrollHeight, 140) + "px"; ta.style.overflowY = ta.scrollHeight > 140 ? "auto" : "hidden"; fit(); };
   ta.addEventListener("input", grow);
   ta.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !("ontouchstart" in window)) { e.preventDefault(); coachSend(); } });
-  $("#cc-send").addEventListener("click", coachSend);
+  $("#cc-send")?.addEventListener("click", coachSend);
+  $("#cc-stop")?.addEventListener("click", () => coachBusy?.ctrl.abort("stop"));
   $("#cc-ex")?.addEventListener("click", (e) => { const b = e.target.closest("[data-t]"); if (b) { ta.value = b.dataset.t; coachSend(); } });
-  $("#cc-new")?.addEventListener("click", () => { if (coachBusy) return; coachMsgs = []; coachSave(); viewCoach(); });
+  $("#cc-new")?.addEventListener("click", () => { coachCur = null; viewCoach(); });
+  $("#cc-hist").addEventListener("click", openCoachHistory);
   $("#cc-list").addEventListener("click", (e) => {
     const a = e.target.closest("[data-apply]"), d = e.target.closest("[data-discard]"), u = e.target.closest("[data-undo]");
-    if (a) coachApply(+a.dataset.apply);
-    if (d) { coachMsgs[+d.dataset.discard].state = "discarded"; coachMsgs[+d.dataset.discard].changes = []; coachSave(); viewCoach(); }
-    if (u) coachUndo(+u.dataset.undo);
+    if (a) coachApply(coachConv(), +a.dataset.apply);
+    if (d) { const m = coachMsgs()[+d.dataset.discard]; m.state = "discarded"; m.changes = []; coachSave(); viewCoach(); }
+    if (u) coachUndo(coachConv(), +u.dataset.undo);
   });
+
+  // dictado: micrófono de la app; si el iPhone no lo deja usar, se pasa al micrófono del teclado
+  let rec = null, listening = false;
+  const micOff = (msg = "") => { listening = false; $("#cc-mic")?.classList.remove("on"); hint.textContent = msg; fit(); };
+  $("#cc-mic").addEventListener("click", () => {
+    if (!SR) { hint.textContent = "Toca el cuadro y usa el 🎤 del teclado"; ta.focus(); fit(); return; }
+    if (listening) { rec?.stop(); return; }
+    rec = new SR();
+    rec.lang = "es-ES"; rec.interimResults = true; rec.continuous = true;
+    const base = ta.value ? ta.value.trim() + " " : "";
+    let heard = false;
+    rec.onresult = (e) => { heard = true; ta.value = base + [...e.results].map((r) => r[0].transcript).join(" "); grow(); };
+    rec.onend = () => micOff(ta.value.trim() ? "Revisa el texto y pulsa ↑ para enviar" : "");
+    rec.onerror = () => { micOff("No he podido usar el micro: toca el cuadro y usa el 🎤 del teclado"); ta.focus(); };
+    setTimeout(() => { if (listening && !heard) { try { rec.abort(); } catch {} micOff("El micro de la app no responde: toca el cuadro y usa el 🎤 del teclado"); ta.focus(); } }, 6000);
+    try { rec.start(); } catch { micOff("No he podido usar el micro"); return; }
+    listening = true; $("#cc-mic").classList.add("on"); hint.textContent = "Escuchando… toca 🎤 otra vez para terminar"; fit();
+  });
+
   fit();
   window.scrollTo(0, document.body.scrollHeight);
+}
+
+function openCoachHistory() {
+  coachLoad();
+  const sh = $("#sheet");
+  sh.innerHTML = `
+    <div class="sheet-head"><b>Historial</b><button class="icon-btn" id="sh-close" aria-label="Cerrar">✕</button></div>
+    <div class="sheet-body">
+      <p class="note" style="margin-top:0">Las conversaciones se borran solas a los 7 días.</p>
+      <div class="cc-hl">${coachConvs.length ? coachConvs.map((c) => `
+        <div class="cc-hi-row${c.id === coachCur ? " cur" : ""}" data-open="${c.id}">
+          <div><b>${esc(coachTitle(c))}</b><span>${niceDate(localISO(new Date(c.updated)))} · ${c.msgs.length} mensajes · se borra en ${Math.max(1, Math.ceil((c.updated + COACH_TTL - Date.now()) / 86400000))} d</span></div>
+          <button class="x" data-del="${c.id}" aria-label="Borrar">✕</button>
+        </div>`).join("") : `<p class="note">Aún no hay conversaciones.</p>`}</div>
+      <button class="btn primary full" id="cc-h-new" style="margin-top:12px">＋ Nueva conversación</button>
+    </div>`;
+  sh.classList.remove("hidden");
+  document.body.classList.add("noscroll");
+  $("#sh-close").addEventListener("click", closeSheet);
+  $("#cc-h-new").addEventListener("click", () => { coachCur = null; closeSheet(); viewCoach(); });
+  sh.querySelector(".cc-hl").addEventListener("click", (e) => {
+    const del = e.target.closest("[data-del]");
+    if (del) {
+      if (coachBusy?.convId === del.dataset.del) return toast("Espera a que termine de responder");
+      coachConvs = coachConvs.filter((c) => c.id !== del.dataset.del);
+      if (coachCur === del.dataset.del) coachCur = coachConvs[0]?.id || null;
+      coachSave(); openCoachHistory(); viewCoach(); return;
+    }
+    const op = e.target.closest("[data-open]");
+    if (op) { coachCur = op.dataset.open; closeSheet(); viewCoach(); }
+  });
 }
 
 async function coachSend() {
   const ta = $("#cc-text");
   const text = ta?.value.trim();
   if (!text || coachBusy) return;
-  coachMsgs.push({ role: "user", text });
-  coachBusy = true; coachSave(); viewCoach();
+  let conv = coachConv();
+  if (!conv) { conv = { id: "c" + Date.now(), created: Date.now(), updated: Date.now(), msgs: [] }; coachConvs.unshift(conv); coachCur = conv.id; }
+  const historial = conv.msgs.slice(-12).filter((m) => !m.error).map((m) => ({ role: m.role === "user" ? "user" : "model", text: m.text }));
+  conv.msgs.push({ role: "user", text });
+  conv.updated = Date.now();
+  const ctrl = new AbortController();
+  coachBusy = { convId: conv.id, ctrl };
+  const timer = setTimeout(() => ctrl.abort("timeout"), COACH_TIMEOUT);
+  coachSave(); viewCoach();
+  const done = (msg) => { conv.msgs.push(msg); conv.updated = Date.now(); coachBusy = null; clearTimeout(timer); coachSave(); };
   try {
     const today = localISO();
     await loadPlan();
-    const hist = coachMsgs.slice(-11, -1).map((m) => `${m.role === "user" ? "Yo" : "Entrenador"}: ${m.text}`).join("\n");
-    const contexto = (await buildExport(28)).replace(/\n## Mi pregunta[\s\S]*$/, "")
-      + `\n\n## Plan actual completo desde hoy (JSON)\n${planToText(today)}`
-      + (hist ? `\n\n## Conversación hasta ahora (chat con el entrenador)\n${hist}` : "");
-    const peticion = `${text}\n\n(Estamos en un chat. Contesta en "explicacion" como en una conversación, de tú, claro y breve. `
-      + `Si solo te pregunto algo o no hace falta cambiar nada, devuelve en "sesiones" el plan exactamente igual que está.)`;
-    const { data, error } = await db.functions.invoke("coach", { body: { peticion, contexto, hoy: today } });
-    if (error) {
-      let msg = error.message;
-      try { msg = (await error.context.json()).error || msg; } catch {}
-      throw new Error(msg);
+    const contexto = (await buildExport(28)).replace(/\n## Mi pregunta[\s\S]*$/, "") + `\n\n## Plan actual completo desde hoy (JSON)\n${planToText(today)}`;
+    const { data: { session } } = await db.auth.getSession();
+    const res = await fetch(`${SUPABASE_URL}/functions/v1/coach`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", apikey: SUPABASE_PUBLISHABLE_KEY, Authorization: `Bearer ${session?.access_token || ""}` },
+      body: JSON.stringify({ modo: "chat", peticion: text, historial, contexto, hoy: today }),
+      signal: ctrl.signal,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.error) throw new Error(data.error || `error ${res.status}`);
+    let out = {};
+    const raw = String(data.texto || ""), j0 = raw.indexOf("{"), j1 = raw.lastIndexOf("}");
+    try { out = JSON.parse(stripJsonNoise(j0 >= 0 ? raw.slice(j0, j1 + 1) : raw)); } catch {}
+    const msg = { role: "coach", text: String(out.respuesta || out.explicacion || "").trim(), changes: [] };
+
+    // los días que cambian
+    const parsed = Array.isArray(out.cambios) && out.cambios.length ? parsePlanDetailed(JSON.stringify({ mi_tracker_plan: 1, sesiones: out.cambios })) : { sessions: [] };
+    const nuevas = (parsed.sessions || []).filter((s) => s.fecha >= today);
+    const quitar = (Array.isArray(out.quitar) ? out.quitar : []).map(String).filter((d) => d >= today && planRows.some((r) => r.date === d) && !nuevas.some((s) => s.fecha === d));
+    const oldBy = {}; for (const r of planRows) oldBy[r.date] = [r.data, ...((r.data?.extra) || [])].filter(Boolean);
+    const changes = [];
+    for (const s of nuevas) {
+      const neu = [s, ...(s.extra || [])];
+      if (sessionsSig(neu) !== sessionsSig(oldBy[s.fecha])) changes.push({ date: s.fecha, neu: sessionsLabel(neu), old: oldBy[s.fecha] ? sessionsLabel(oldBy[s.fecha]) : "" });
     }
-    if (data?.error) throw new Error(data.error);
-    let expl = "";
-    try { expl = JSON.parse(data.texto).explicacion || ""; } catch {}
-    const parsed = parsePlanDetailed(data.texto);
-    const sessions = parsed.error ? [] : parsed.sessions.filter((s) => s.fecha >= today);
-    const diff = sessions.length ? planDiff(sessions, today).filter((d) => !d.same) : [];
-    const msg = { role: "coach", text: expl || (diff.length ? "Te he ajustado el plan." : "No he entendido bien, ¿me lo dices de otra forma?"), changes: [] };
-    if (diff.length) {
-      msg.changes = diff.map((d) => ({ date: d.date, neu: d.neu ? sessionsLabel(d.neu) : "", old: d.old ? sessionsLabel(d.old) : "" }));
-      msg.proposal = sessions;
-      const removed = diff.filter((d) => !d.neu).length;
-      msg.state = removed > COACH_MAX_AUTO_REMOVE ? "pending" : "applying";
-      if (msg.state === "pending") msg.text += `\n\nOjo: esto quita ${removed} días del plan, así que espero a que lo confirmes.`;
+    for (const d of quitar) changes.push({ date: d, neu: "", old: sessionsLabel(oldBy[d]) });
+    changes.sort((a, b) => (a.date < b.date ? -1 : 1));
+    if (!msg.text) msg.text = changes.length ? "Te he ajustado el plan." : "No he entendido bien, ¿me lo dices de otra forma?";
+    if (changes.length) {
+      msg.changes = changes;
+      msg.proposal = nuevas.filter((s) => changes.some((c) => c.date === s.fecha));
+      msg.state = quitar.length > COACH_MAX_AUTO_REMOVE ? "pending" : "applying";
+      if (msg.state === "pending") msg.text += `\n\nOjo: esto quita ${quitar.length} días del plan, así que espero a que lo confirmes.`;
     }
-    coachMsgs.push(msg);
-    coachBusy = false; coachSave();
-    if (msg.state === "applying") await coachApply(coachMsgs.length - 1);
-    else viewCoach();
+    done(msg);
+    if (msg.state === "applying") await coachApply(conv, conv.msgs.length - 1);
+    else if (currentView === "coach") viewCoach();
   } catch (e) {
-    coachMsgs.push({ role: "coach", text: "No he podido responder: " + (e.message || String(e)), error: true });
-    coachBusy = false; coachSave(); viewCoach();
+    const why = ctrl.signal.aborted
+      ? (ctrl.signal.reason === "stop" ? "Respuesta parada." : "Ha tardado demasiado en responder. Prueba otra vez o con una pregunta más corta.")
+      : "No he podido responder: " + (e.message || String(e));
+    done({ role: "coach", text: why, error: true });
+    if (currentView === "coach") viewCoach();
   }
 }
 
 const planRowFor = (x) => ({ date: x.fecha, tipo: x.tipo, titulo: x.titulo || null, data: x, garmin: garminSteps(x), deleted: false, garmin_status: garminSteps(x) ? "pendiente" : null });
 
 // aplica la propuesta guardando cómo estaba antes, para poder deshacer
-async function coachApply(i) {
-  const m = coachMsgs[i], today = localISO();
+async function coachApply(conv, i) {
+  const m = conv.msgs[i], today = localISO();
   try {
     await loadPlan();
     const touched = m.changes.map((c) => c.date);
     m.before = planRows.filter((r) => touched.includes(r.date)).map((r) => ({ ...r.data, fecha: r.date }));
-    const byDate = {}; for (const s of m.proposal) byDate[s.fecha] = s;
+    const byDate = {}; for (const s of m.proposal || []) byDate[s.fecha] = s;
     const ups = touched.filter((d) => byDate[d]).map((d) => planRowFor(byDate[d]));
     const gone = touched.filter((d) => !byDate[d] && d >= today);
     if (ups.length) check((await db.from("planned_sessions").upsert(ups, { onConflict: "date" })).error);
@@ -3827,8 +3918,8 @@ async function coachApply(i) {
   if (currentView === "coach") viewCoach();
 }
 
-async function coachUndo(i) {
-  const m = coachMsgs[i];
+async function coachUndo(conv, i) {
+  const m = conv.msgs[i];
   try {
     const before = m.before || [];
     const had = new Set(before.map((s) => s.fecha));
