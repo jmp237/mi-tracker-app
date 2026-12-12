@@ -701,3 +701,5 @@ body.noscroll { overflow: hidden; }
 .dict-help p { margin-top: 4px; }
 .dict-help .ex { color: var(--up); font-style: italic; }
 .dr-search { margin: 0; padding: 8px 10px; font-size: 14px; }
+.co-expl { font-size: 13px; line-height: 1.45; color: #d1d1d6; margin-top: 6px; }
+#co-ex .chip { white-space: nowrap; }

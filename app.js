@@ -881,10 +881,12 @@ async function renderCalendar(selected) {
         ${WD.map((w) => `<span class="cal-wd">${w}</span>`).join("")}
         ${cells.map((d) => `<button class="cal-day ${d.slice(0, 7) !== calMonth ? "out" : ""} ${d === today ? "today" : ""} ${d === selected ? "sel" : ""}" data-day="${d}"><b>${Number(d.slice(8))}</b>${dayMarks(d, done)}</button>`).join("")}
       </div>
+      <button class="btn outline full co-open" style="margin-top:10px">✨ Pedir cambios al plan</button>
       <div class="cal-legend"><span><i class="cd-run"></i>Carrera</span><span><i class="cd-str"></i>Fuerza</span><span><i class="cd-rest"></i>Descanso</span><span><b class="cd-done">✓</b>Hecho</span></div>
       <div id="cal-detail">${dayDetailHtml(selected, done)}</div>
     </div>`;
   $("#sh-close").addEventListener("click", () => { closeSheet(); if (calChanged) { calChanged = false; VIEWS[currentView]?.(); } });
+  sh.querySelector(".co-open")?.addEventListener("click", () => openCoach());
   $("#cal-prev").addEventListener("click", () => { const d = new Date(calMonth + "-15T12:00"); d.setMonth(d.getMonth() - 1); calMonth = localISO(d).slice(0, 7); renderCalendar(calMonth + "-01"); });
   $("#cal-next").addEventListener("click", () => { const d = new Date(calMonth + "-15T12:00"); d.setMonth(d.getMonth() + 1); calMonth = localISO(d).slice(0, 7); renderCalendar(calMonth + "-01"); });
   sh.querySelectorAll(".cal-day").forEach((b) => b.addEventListener("click", () => {
@@ -3616,6 +3618,8 @@ function importHtml() {
   const next = planRows.filter((x) => x.date >= today);
   const watch = (x) => x.tipo !== "carrera" ? "" : x.garmin_workout_id ? " · ⌚ en el reloj" : String(x.garmin_status || "").startsWith("error") ? " · ⌚ error" : planInDb ? " · ⌚ pendiente" : "";
   return `
+    <h2 class="section-title">Entrenador</h2>
+    <button class="btn primary full co-open" style="margin-top:8px">✨ Pedir cambios al plan</button>
     <h2 class="section-title">Importar plan de Claude</h2>
     <p class="note" style="margin-top:4px">Copia la respuesta entera de Claude y pégala aquí. Antes de guardar verás qué ha entendido la app.</p>
     <textarea id="im-text" placeholder="Pega aquí la respuesta de Claude" style="margin-top:10px;min-height:90px">${esc(importText)}</textarea>
@@ -3662,7 +3666,121 @@ function planSummaryLines(fromDate) {
   }));
 }
 
+// =====================================================================
+// ENTRENADOR IA: pedir cambios al plan desde la app (Gemini vía la Edge Function "coach")
+// =====================================================================
+let coachResult = null;   // { expl, sessions, notes }
+
+function sessionsLabel(list) {
+  const ICON = { carrera: "🏃", fuerza: "💪", descanso: "😴" };
+  return list.map((s) => `${ICON[norm(s.tipo)] || "•"} ${s.titulo || s.tipo}`).join(" + ");
+}
+
+// qué cambia entre el plan actual (desde hoy) y el propuesto
+function planDiff(newSessions, from) {
+  const oldBy = {};
+  for (const r of planRows.filter((r) => r.date >= from)) oldBy[r.date] = [r.data, ...((r.data?.extra) || [])].filter(Boolean);
+  const newBy = {};
+  for (const s of newSessions) (newBy[s.fecha] ??= []).push(s, ...(s.extra || []));
+  const dates = [...new Set([...Object.keys(oldBy), ...Object.keys(newBy)])].sort();
+  const sig = (l) => JSON.stringify((l || []).map((s) => [norm(s.tipo), s.titulo, s.detalle, s.pasos, s.ejercicios]));
+  return dates.map((d) => ({ date: d, old: oldBy[d], neu: newBy[d], same: sig(oldBy[d]) === sig(newBy[d]) }));
+}
+
+function openCoach(initial = "") {
+  coachResult = null;
+  const sh = $("#sheet");
+  sh.innerHTML = `
+    <div class="sheet-head"><b>✨ Pedir cambios al plan</b><button class="icon-btn" id="sh-close" aria-label="Cerrar">✕</button></div>
+    <div class="sheet-body">
+      <p class="note" style="margin-top:0">Dile al entrenador qué quieres cambiar. Conoce tus datos, tu plan y tu objetivo de la maratón. Antes de guardar verás los cambios.</p>
+      <div class="chips" id="co-ex">${["Esta semana estoy cansado, bájame la carga", "Mueve la tirada larga al domingo", "El jueves no puedo entrenar", "Añade una sesión de pierna esta semana", "Prepárame las 2 próximas semanas"].map((t) => `<button class="chip" data-t="${esc(t)}">${esc(t)}</button>`).join("")}</div>
+      <textarea id="co-text" placeholder="Escribe o dicta con el micrófono del teclado…" style="margin-top:10px;min-height:90px">${esc(initial)}</textarea>
+      <button class="btn primary full" id="co-go" style="margin-top:10px">Pedir cambios</button>
+      <div id="co-out"></div>
+    </div>`;
+  sh.classList.remove("hidden");
+  document.body.classList.add("noscroll");
+  $("#sh-close").addEventListener("click", closeSheet);
+  $("#co-ex").addEventListener("click", (e) => { const b = e.target.closest("[data-t]"); if (b) { $("#co-text").value = b.dataset.t; $("#co-text").focus(); } });
+  $("#co-go").addEventListener("click", askCoach);
+}
+
+async function askCoach() {
+  const peticion = $("#co-text").value.trim();
+  if (!peticion) return toast("Escribe qué quieres cambiar");
+  const out = $("#co-out"), btn = $("#co-go");
+  btn.disabled = true; btn.textContent = "Pensando…";
+  out.innerHTML = `<p class="note">El entrenador está revisando tu plan (unos 10–30 s)…</p>`;
+  try {
+    const today = localISO();
+    await loadPlan();
+    const contexto = (await buildExport(28)).replace(/\n## Mi pregunta[\s\S]*$/, "") + `\n\n## Plan actual completo desde hoy (JSON)\n${planToText(today)}`;
+    const { data, error } = await db.functions.invoke("coach", { body: { peticion, contexto, hoy: today } });
+    if (error) {
+      let msg = error.message;
+      try { msg = (await error.context.json()).error || msg; } catch {}
+      throw new Error(msg);
+    }
+    if (data?.error) throw new Error(data.error);
+    let expl = "";
+    try { expl = JSON.parse(data.texto).explicacion || ""; } catch {}
+    const parsed = parsePlanDetailed(data.texto);
+    if (parsed.error || !parsed.sessions.length) throw new Error("La respuesta no traía un plan válido. Prueba a pedirlo de otra forma.");
+    const sessions = parsed.sessions.filter((s) => s.fecha >= today);
+    coachResult = { expl, sessions, notes: parsed.notes, model: data.modelo };
+    renderCoachResult();
+  } catch (e) {
+    out.innerHTML = `<div class="imp-box err"><b>No se pudo</b><p>${esc(e.message || String(e))}</p></div>`;
+  } finally {
+    btn.disabled = false; btn.textContent = "Pedir cambios";
+  }
+}
+
+function renderCoachResult() {
+  const r = coachResult, today = localISO();
+  const diff = planDiff(r.sessions, today);
+  const changed = diff.filter((d) => !d.same);
+  $("#co-out").innerHTML = `
+    <div class="imp-box" style="margin-top:12px">
+      <b>Propuesta del entrenador</b>
+      ${r.expl ? `<p class="co-expl">${esc(r.expl)}</p>` : ""}
+      <div class="imp-list">${changed.length ? changed.map((d) => `
+        <div><span>${niceDate(d.date)}</span><b>${d.neu ? esc(sessionsLabel(d.neu)) : "— (se quita)"}</b><em>${d.old ? `antes: ${esc(sessionsLabel(d.old))}` : "nuevo"}</em></div>`).join("")
+        : `<p class="note">No cambia nada del plan.</p>`}</div>
+      <p class="note">${changed.length} ${changed.length === 1 ? "día cambia" : "días cambian"} · ${diff.length - changed.length} se quedan igual.</p>
+      ${changed.length ? `<div class="grid-2" style="margin-top:10px">
+        <button class="btn primary full" id="co-save">Guardar cambios</button>
+        <button class="btn outline full" id="co-again">Pedir otra cosa</button>
+      </div>` : ""}
+    </div>`;
+  $("#co-save")?.addEventListener("click", saveCoachPlan);
+  $("#co-again")?.addEventListener("click", () => { $("#co-text").value = ""; $("#co-text").focus(); $("#co-out").innerHTML = ""; });
+}
+
+async function saveCoachPlan() {
+  const r = coachResult, today = localISO();
+  const btn = $("#co-save"); btn.disabled = true; btn.textContent = "Guardando…";
+  try {
+    const rows = r.sessions.map((x) => ({ date: x.fecha, tipo: x.tipo, titulo: x.titulo || null, data: x, garmin: garminSteps(x), deleted: false, garmin_status: garminSteps(x) ? "pendiente" : null }));
+    const { error } = await db.from("planned_sessions").upsert(rows, { onConflict: "date" });
+    check(error);
+    // los días que ya no están en la propuesta se quitan (y el robot los quita del reloj)
+    const keep = new Set(r.sessions.map((x) => x.fecha));
+    const gone = planRows.filter((p) => p.date >= today && !keep.has(p.date)).map((p) => p.date);
+    if (gone.length) { const { error: e2 } = await db.from("planned_sessions").update({ deleted: true }).in("date", gone); check(e2); }
+    await loadPlan();
+    closeSheet();
+    toast("Plan actualizado ✓");
+    VIEWS[currentView]?.();
+  } catch (e) {
+    toast("No se pudo guardar: " + (e.message || e));
+    btn.disabled = false; btn.textContent = "Guardar cambios";
+  }
+}
+
 function bindImport() {
+  document.querySelectorAll("#view-perfil .co-open").forEach((b) => b.addEventListener("click", () => openCoach()));
   const review = (text) => {
     importText = text;
     importDraft = parsePlanDetailed(text);
