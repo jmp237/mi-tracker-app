@@ -3778,24 +3778,57 @@ async function viewCoach() {
     if (u) coachUndo(coachConv(), +u.dataset.undo);
   });
 
-  // dictado: micrófono de la app; si el iPhone no lo deja usar, se pasa al micrófono del teclado
-  let rec = null, listening = false;
-  const micOff = (msg = "") => { listening = false; $("#cc-mic")?.classList.remove("on"); hint.textContent = msg; fit(); };
-  $("#cc-mic").addEventListener("click", () => {
-    if (!SR) { hint.textContent = "Toca el cuadro y usa el 🎤 del teclado"; ta.focus(); fit(); return; }
-    if (listening) { rec?.stop(); return; }
+  // dictado: micrófono de la app. En iPhone el reconocimiento de voz es delicado:
+  // se graba por tramos (cada vez que haces una pausa se vuelve a encender solo) hasta que tocas 🎤 otra vez,
+  // y si al parar el iPhone no responde, se corta a la fuerza conservando lo dictado.
+  let rec = null, mic = "off", kept = "", gotAudio = false, watchdog = null, stopTimer = null;
+  const micBtn = $("#cc-mic");
+  const micUi = (on, msg) => { micBtn.classList.toggle("on", on); hint.textContent = msg; fit(); };
+  const micDone = (msg) => {
+    clearTimeout(watchdog); clearTimeout(stopTimer);
+    if (rec) { rec.onresult = rec.onend = rec.onerror = rec.onaudiostart = null; try { rec.abort(); } catch {} }
+    rec = null; mic = "off";
+    micUi(false, msg ?? (ta.value.trim() ? "Revisa el texto y pulsa ↑ para enviar" : ""));
+  };
+  const micStart = () => {
     rec = new SR();
-    rec.lang = "es-ES"; rec.interimResults = true; rec.continuous = true;
-    const base = ta.value ? ta.value.trim() + " " : "";
-    let heard = false;
-    rec.onresult = (e) => { heard = true; ta.value = base + [...e.results].map((r) => r[0].transcript).join(" "); grow(); };
-    rec.onend = () => micOff(ta.value.trim() ? "Revisa el texto y pulsa ↑ para enviar" : "");
-    rec.onerror = () => { micOff("No he podido usar el micro: toca el cuadro y usa el 🎤 del teclado"); ta.focus(); };
-    setTimeout(() => { if (listening && !heard) { try { rec.abort(); } catch {} micOff("El micro de la app no responde: toca el cuadro y usa el 🎤 del teclado"); ta.focus(); } }, 6000);
-    try { rec.start(); } catch { micOff("No he podido usar el micro"); return; }
-    listening = true; $("#cc-mic").classList.add("on"); hint.textContent = "Escuchando… toca 🎤 otra vez para terminar"; fit();
+    rec.lang = "es-ES"; rec.interimResults = true; rec.continuous = false; rec.maxAlternatives = 1;
+    rec.onaudiostart = () => { gotAudio = true; };
+    rec.onresult = (e) => {
+      gotAudio = true;
+      let fin = "", tmp = "";
+      for (const r of e.results) (r.isFinal ? (fin += r[0].transcript) : (tmp += r[0].transcript));
+      ta.value = (kept + " " + fin + tmp).replace(/\s+/g, " ").trim();
+      if (fin) rec._fin = fin;
+      grow();
+    };
+    rec.onend = () => {
+      if (rec?._fin) kept = (kept + " " + rec._fin).trim();
+      if (mic === "on" && micBtn.isConnected) { try { micStart(); } catch { micDone(); } }   // pausa: sigue escuchando (si sigues en el chat)
+      else micDone();
+    };
+    rec.onerror = (e) => {
+      if (e.error === "no-speech" || e.error === "aborted") return;   // silencio: onend vuelve a encenderlo
+      if (e.error === "not-allowed" || e.error === "service-not-allowed") micDone("El iPhone no deja usar el micro aquí: toca el cuadro y usa el 🎤 del teclado");
+      else micDone("Error del micro: prueba otra vez o usa el 🎤 del teclado");
+    };
+    rec.start();
+  };
+  micBtn.addEventListener("click", () => {
+    if (!SR) { hint.textContent = "Toca el cuadro y usa el 🎤 del teclado"; ta.focus(); fit(); return; }
+    if (mic === "on") {                     // parar
+      mic = "stopping"; micUi(true, "Terminando…");
+      try { rec?.stop(); } catch {}
+      stopTimer = setTimeout(() => micDone(), 1500);   // si el iPhone no contesta, se corta igual
+      return;
+    }
+    if (mic === "stopping") return micDone();
+    kept = ta.value.trim(); gotAudio = false; mic = "on";
+    try { micStart(); } catch { return micDone("No he podido encender el micro: usa el 🎤 del teclado"); }
+    micUi(true, "Escuchando… habla y toca 🎤 otra vez para terminar");
+    // si en 10 s el micro ni siquiera se ha encendido, se avisa (sin borrar nada)
+    watchdog = setTimeout(() => { if (mic === "on" && !gotAudio) micDone("El micro de la app no responde: toca el cuadro y usa el 🎤 del teclado"); }, 10000);
   });
-
   fit();
   window.scrollTo(0, document.body.scrollHeight);
 }
